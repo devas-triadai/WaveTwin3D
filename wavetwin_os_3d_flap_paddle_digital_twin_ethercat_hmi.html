@@ -1,0 +1,1107 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WaveTwin OS — 3D Flap Paddle Digital Twin & EtherCAT HMI</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Font: Inter & JetBrains Mono -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <!-- Three.js r128 & OrbitControls -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+        },
+      },
+    };
+  </script>
+
+  <style>
+    /* Industrial HMI custom scrollbar & range slider styling */
+    body {
+      background-color: #090d16;
+      color: #e2e8f0;
+      overflow-x: hidden;
+    }
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0f172a;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #334155;
+      border-radius: 3px;
+    }
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      background: #1e293b;
+      height: 6px;
+      border-radius: 999px;
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #38bdf8;
+      border: 2px solid #0f172a;
+      cursor: pointer;
+      box-shadow: 0 0 8px rgba(56, 189, 248, 0.6);
+    }
+    input[type="range"]:disabled::-webkit-slider-thumb {
+      background: #64748b;
+      box-shadow: none;
+      cursor: not-allowed;
+    }
+    .estop-glow {
+      box-shadow: 0 0 20px rgba(239, 68, 68, 0.45);
+    }
+    .estop-glow:hover {
+      box-shadow: 0 0 28px rgba(239, 68, 68, 0.75);
+    }
+  </style>
+</head>
+<body class="font-sans antialiased min-h-screen flex flex-col bg-[#090d16] text-slate-200 selection:bg-sky-500/30">
+
+  <!-- TOP INDUSTRIAL STATUS BAR -->
+  <header class="w-full bg-slate-950/90 border-b border-slate-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 z-20">
+    <div class="flex items-center gap-3">
+      <div class="w-8 h-8 rounded-lg bg-sky-500/15 border border-sky-500/40 flex items-center justify-center text-sky-400 font-mono font-bold text-sm">
+        WT
+      </div>
+      <div>
+        <div class="flex items-center gap-2">
+          <h1 class="text-sm sm:text-base font-bold tracking-tight text-white">WaveTwin OS <span class="text-sky-400 font-mono text-xs font-medium">v2.4-OFFLINE</span></h1>
+          <span class="hidden sm:inline-flex items-center px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-slate-800 text-slate-300 border border-slate-700">
+            AIR-GAPPED KERNEL
+          </span>
+        </div>
+        <p class="text-[11px] text-slate-400">Multi-Axis Flap Wavemaker Digital Twin &amp; EtherCAT HMI</p>
+      </div>
+    </div>
+
+    <!-- Real-time EtherCAT & System Badges -->
+    <div class="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+      <div id="badge-sync" class="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
+        <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+        <span>1 kHz Sync: LOCKED</span>
+      </div>
+      <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-300">
+        <span class="text-slate-500">Jitter:</span>
+        <span id="val-jitter" class="text-sky-400 font-semibold">0.04 ms</span>
+      </div>
+      <div id="badge-mode" class="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-500/10 border border-amber-500/30 text-amber-300">
+        <span>SHADOW MODE</span>
+      </div>
+      <div class="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-300">
+        <span class="text-slate-500">FPS:</span>
+        <span id="val-fps" class="text-emerald-400 font-semibold">60</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- MAIN WORKSPACE: LEFT SIDEBAR + CENTER 3D VIEWPORT -->
+  <div class="flex-1 flex flex-col lg:flex-row min-h-0">
+
+    <!-- LEFT SIDEBAR: SEA STATE & ETHERCAT CONTROLS -->
+    <aside class="w-full lg:w-80 xl:w-84 bg-slate-950/80 border-b lg:border-b-0 lg:border-r border-slate-800 p-4 flex flex-col gap-4 overflow-y-auto z-10">
+
+      <!-- Section 1: Sea State Definition -->
+      <div class="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-3.5">
+        <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+          <span class="text-xs font-semibold uppercase tracking-wider text-sky-400">Sea State Definition</span>
+          <span class="text-[10px] font-mono text-slate-400">Depth: 3.0m</span>
+        </div>
+
+        <!-- Spectrum Selector -->
+        <div>
+          <label class="block text-xs text-slate-400 mb-1.5">Wave Spectrum Theory</label>
+          <div class="grid grid-cols-2 gap-1.5 bg-slate-950 p-1 rounded-lg border border-slate-800">
+            <button id="btn-spec-regular" class="py-1.5 px-2 rounded-md text-xs font-medium transition-all bg-sky-500/20 text-sky-300 border border-sky-500/40">
+              Regular Wave
+            </button>
+            <button id="btn-spec-jonswap" class="py-1.5 px-2 rounded-md text-xs font-medium transition-all text-slate-400 hover:text-slate-200 border border-transparent">
+              JONSWAP Irreg.
+            </button>
+          </div>
+        </div>
+
+        <!-- Wave Height Slider -->
+        <div>
+          <div class="flex justify-between text-xs mb-1">
+            <span class="text-slate-300">Wave Height (H<sub>s</sub>)</span>
+            <span id="lbl-height" class="font-mono font-semibold text-sky-400">0.45 m</span>
+          </div>
+          <input id="slider-height" type="range" min="0.05" max="1.00" step="0.01" value="0.45" class="w-full" />
+        </div>
+
+        <!-- Wave Period Slider -->
+        <div>
+          <div class="flex justify-between text-xs mb-1">
+            <span class="text-slate-300">Wave Period (T<sub>p</sub>)</span>
+            <span id="lbl-period" class="font-mono font-semibold text-sky-400">2.60 s</span>
+          </div>
+          <input id="slider-period" type="range" min="1.0" max="6.0" step="0.1" value="2.6" class="w-full" />
+        </div>
+
+        <!-- Wave Direction Slider -->
+        <div>
+          <div class="flex justify-between text-xs mb-1">
+            <span class="text-slate-300">Wave Direction (&beta;)</span>
+            <span id="lbl-dir" class="font-mono font-semibold text-sky-400">+20&deg;</span>
+          </div>
+          <input id="slider-dir" type="range" min="-45" max="45" step="1" value="20" class="w-full" />
+        </div>
+
+        <!-- Computed Physics Readout -->
+        <div class="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800/80 text-[11px] font-mono">
+          <div class="bg-slate-950/70 rounded-lg p-2 border border-slate-800/80">
+            <div class="text-slate-500 text-[10px]">Wavelength (&lambda;)</div>
+            <div id="val-wavelength" class="text-slate-200 font-semibold">10.42 m</div>
+          </div>
+          <div class="bg-slate-950/70 rounded-lg p-2 border border-slate-800/80">
+            <div class="text-slate-500 text-[10px]">Max Flap (&theta;)</div>
+            <div id="val-maxangle" class="text-slate-200 font-semibold">8.4&deg;</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Section 2: Hardware & EtherCAT Configuration -->
+      <div class="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-3">
+        <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+          <span class="text-xs font-semibold uppercase tracking-wider text-sky-400">EtherCAT &amp; Axes</span>
+          <span class="text-[10px] font-mono text-emerald-400">CiA 402 CSP</span>
+        </div>
+
+        <!-- Paddle Count Selector -->
+        <div>
+          <label class="block text-xs text-slate-400 mb-1.5">Active Flap Paddles (N)</label>
+          <div class="grid grid-cols-4 gap-1.5">
+            <button data-paddles="32" class="paddle-btn py-1.5 rounded-md text-xs font-mono font-medium bg-slate-950 text-slate-400 border border-slate-800 hover:border-slate-600">32</button>
+            <button data-paddles="64" class="paddle-btn py-1.5 rounded-md text-xs font-mono font-medium bg-slate-950 text-slate-400 border border-slate-800 hover:border-slate-600">64</button>
+            <button data-paddles="128" class="paddle-btn py-1.5 rounded-md text-xs font-mono font-medium bg-slate-950 text-slate-400 border border-slate-800 hover:border-slate-600">128</button>
+            <button data-paddles="256" class="paddle-btn py-1.5 rounded-md text-xs font-mono font-medium bg-sky-500/20 text-sky-300 border border-sky-500/50">256</button>
+          </div>
+        </div>
+
+        <!-- Active Wave Absorption Toggle -->
+        <div class="flex items-center justify-between bg-slate-950/70 p-2.5 rounded-lg border border-slate-800">
+          <div>
+            <div class="text-xs font-medium text-slate-200">Active Wave Absorption</div>
+            <div class="text-[10px] text-slate-500">Force-feedback reflection cancel</div>
+          </div>
+          <button id="toggle-awa" role="switch" aria-checked="true" class="w-11 h-6 rounded-full bg-emerald-500 p-0.5 transition-colors flex items-center justify-end">
+            <span class="w-5 h-5 rounded-full bg-white shadow"></span>
+          </button>
+        </div>
+
+        <!-- Shadow Mode / Live EtherCAT Toggle -->
+        <div class="flex items-center justify-between bg-slate-950/70 p-2.5 rounded-lg border border-slate-800">
+          <div>
+            <div class="text-xs font-medium text-slate-200">Live EtherCAT Output</div>
+            <div id="lbl-ethercat-sub" class="text-[10px] text-amber-400">Shadow Twin Only (Safe)</div>
+          </div>
+          <button id="toggle-live" role="switch" aria-checked="false" class="w-11 h-6 rounded-full bg-slate-700 p-0.5 transition-colors flex items-center justify-start">
+            <span class="w-5 h-5 rounded-full bg-white shadow"></span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Section 3: Motion Execution & E-STOP -->
+      <div class="mt-auto space-y-2.5">
+        <div class="grid grid-cols-2 gap-2">
+          <button id="btn-play" class="py-2.5 px-3 rounded-xl font-semibold text-xs flex items-center justify-center gap-2 bg-sky-500 hover:bg-sky-400 text-slate-950 transition-all shadow-lg shadow-sky-500/20">
+            <span id="play-icon">&#10074;&#10074;</span>
+            <span id="play-text">PAUSE</span>
+          </button>
+          <button id="btn-reset" class="py-2.5 px-3 rounded-xl font-semibold text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-all">
+            RESET / ARM
+          </button>
+        </div>
+
+        <button id="btn-estop" class="w-full py-3.5 px-4 rounded-xl font-bold text-sm tracking-wide uppercase bg-red-600 hover:bg-red-500 active:scale-[0.98] text-white border-2 border-red-400/60 estop-glow transition-all flex items-center justify-center gap-2">
+          <span class="w-2.5 h-2.5 rounded-full bg-white animate-ping"></span>
+          <span>E-STOP: SOFT RAMP-DOWN</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- CENTER 3D DIGITAL TWIN VIEWPORT -->
+    <main class="flex-1 flex flex-col min-w-0 relative bg-[#060911]">
+      <!-- 3D Canvas Container -->
+      <div id="viewport-container" class="relative w-full h-[380px] sm:h-[460px] lg:h-auto lg:flex-1 overflow-hidden">
+        <!-- Floating Camera Presets -->
+        <div class="absolute top-3 left-3 z-10 flex flex-wrap gap-1.5">
+          <button data-cam="iso" class="cam-btn px-2.5 py-1 rounded-md text-[11px] font-mono bg-slate-900/80 hover:bg-slate-800 text-sky-300 border border-sky-500/40 backdrop-blur">ISO BASIN</button>
+          <button data-cam="paddles" class="cam-btn px-2.5 py-1 rounded-md text-[11px] font-mono bg-slate-900/80 hover:bg-slate-800 text-slate-300 border border-slate-700 backdrop-blur">PADDLE WALL</button>
+          <button data-cam="vessel" class="cam-btn px-2.5 py-1 rounded-md text-[11px] font-mono bg-slate-900/80 hover:bg-slate-800 text-slate-300 border border-slate-700 backdrop-blur">VESSEL 6-DOF</button>
+          <button data-cam="top" class="cam-btn px-2.5 py-1 rounded-md text-[11px] font-mono bg-slate-900/80 hover:bg-slate-800 text-slate-300 border border-slate-700 backdrop-blur">TOP-DOWN</button>
+        </div>
+
+        <!-- Floating Vessel 6-DOF Live HUD -->
+        <div class="absolute top-3 right-3 z-10 bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2 backdrop-blur text-[11px] font-mono space-y-1 pointer-events-none">
+          <div class="text-[10px] text-sky-400 font-semibold uppercase tracking-wider">Model Vessel Telemetry</div>
+          <div class="flex justify-between gap-4"><span class="text-slate-400">Heave:</span><span id="hud-heave" class="text-slate-100">+0.00 m</span></div>
+          <div class="flex justify-between gap-4"><span class="text-slate-400">Pitch:</span><span id="hud-pitch" class="text-slate-100">+0.0&deg;</span></div>
+          <div class="flex justify-between gap-4"><span class="text-slate-400">Roll:</span><span id="hud-roll" class="text-slate-100">+0.0&deg;</span></div>
+        </div>
+
+        <!-- E-STOP Banner Overlay (Hidden by default) -->
+        <div id="estop-banner" class="hidden absolute inset-x-0 bottom-4 mx-auto w-max max-w-[90%] z-20 px-4 py-2 rounded-lg bg-red-950/90 border border-red-500 text-red-200 text-xs font-mono font-semibold shadow-2xl">
+          E-STOP ENGAGED — EXECUTING COORDINATED COSINE RAMP-DOWN TO 0.0&deg; (PRESS RESET / ARM TO RESUME)
+        </div>
+      </div>
+
+      <!-- BOTTOM TELEMETRY PANEL -->
+      <section class="w-full bg-slate-950 border-t border-slate-800 p-3.5 grid grid-cols-1 xl:grid-cols-12 gap-3.5">
+
+        <!-- Left: N-Paddle Torque & Angle Heatmap -->
+        <div class="xl:col-span-7 bg-slate-900/70 border border-slate-800 rounded-xl p-3 flex flex-col">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-semibold uppercase tracking-wider text-sky-400">Paddle Angle &amp; Torque Heatmap</span>
+              <span id="lbl-heatmap-count" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">256 Axes</span>
+            </div>
+            <div class="flex items-center gap-3 text-[10px] font-mono text-slate-400">
+              <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-sm bg-emerald-500"></span>Nominal</span>
+              <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-sm bg-amber-400"></span>High Load</span>
+              <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-sm bg-red-500"></span>Fault/E-Stop</span>
+            </div>
+          </div>
+          <!-- Heatmap Grid Container -->
+          <div id="heatmap-grid" class="grid gap-[2px] w-full flex-1 min-h-[76px] bg-slate-950 p-1.5 rounded-lg border border-slate-800/80"></div>
+        </div>
+
+        <!-- Right: Live Oscilloscope (Target Angle vs AWA Force-Feedback) -->
+        <div class="xl:col-span-5 bg-slate-900/70 border border-slate-800 rounded-xl p-3 flex flex-col">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <span class="text-xs font-semibold uppercase tracking-wider text-sky-400">Axis #128 Scope (Real-Time)</span>
+            <div class="flex items-center gap-3 text-[10px] font-mono">
+              <span class="text-sky-400">&mdash; Target &theta;(t)</span>
+              <span class="text-emerald-400">&mdash; AWA Force FB</span>
+            </div>
+          </div>
+          <div class="relative w-full h-24 bg-slate-950 rounded-lg border border-slate-800/80 overflow-hidden">
+            <canvas id="scope-canvas" class="w-full h-full block"></canvas>
+          </div>
+        </div>
+
+      </section>
+    </main>
+  </div>
+
+  <!-- APPLICATION LOGIC: PHYSICS + THREE.JS DIGITAL TWIN + TELEMETRY -->
+  <script>
+    (function () {
+      'use strict';
+
+      // =========================================================================
+      // 1. GLOBAL APPLICATION STATE
+      // =========================================================================
+      const STATE = {
+        spectrum: 'regular', // 'regular' | 'jonswap'
+        waveHeight: 0.45,    // meters (0.05 - 1.00)
+        wavePeriod: 2.6,     // seconds (1.0 - 6.0)
+        waveDirDeg: 20,      // degrees (-45 to +45)
+        paddleCount: 256,    // 32 | 64 | 128 | 256
+        awaEnabled: true,    // Active Wave Absorption
+        liveMode: false,     // false = Shadow Mode, true = Live EtherCAT
+        isPlaying: true,
+        isEstop: false,
+        envelope: 1.0,       // Smooth ramp-up / ramp-down multiplier [0..1]
+        simTime: 0.0,
+        waterDepth: 3.0,     // meters
+        tankWidth: 30.0,     // X-axis span (m)
+        tankLength: 20.0,    // Z-axis span (m)
+        paddleZ: -10.0,      // Z position of paddle wall
+      };
+
+      // Precomputed wave components for Regular or JONSWAP Irregular spectrum
+      let waveComponents = [];
+      let currentAngles = new Float32Array(256);
+      let currentTorques = new Float32Array(256);
+
+      // =========================================================================
+      // 2. HYDRODYNAMIC PHYSICS ENGINE (DISPERSION + BIESEL FLAP + JONSWAP)
+      // =========================================================================
+      const G = 9.81;
+
+      /**
+       * Solves the linear water-wave dispersion relation: omega^2 = g * k * tanh(k * h)
+       * using Newton-Raphson iteration.
+       */
+      function solveDispersion(omega, h) {
+        let k = (omega * omega) / G; // Deep-water initial guess
+        for (let iter = 0; iter < 15; iter++) {
+          const kh = k * h;
+          const th = Math.tanh(kh);
+          const sech2 = 1.0 / (Math.cosh(kh) * Math.cosh(kh));
+          const f = G * k * th - omega * omega;
+          const df = G * (th + kh * sech2);
+          const nextK = k - f / df;
+          if (Math.abs(nextK - k) < 1e-6) {
+            k = nextK;
+            break;
+          }
+          k = Math.max(0.001, nextK);
+        }
+        return k;
+      }
+
+      /**
+       * Biésel 1st-Order Bottom-Hinged Flap Transfer Function: H / S
+       */
+      function bieselFlapTransfer(k, h) {
+        const kh = k * h;
+        if (kh < 0.01) return 0.5 * kh;
+        const sh = Math.sinh(kh);
+        const ch = Math.cosh(kh);
+        const sh2 = Math.sinh(2 * kh);
+        return 4.0 * (sh / kh) * ((kh * sh - ch + 1.0) / (sh2 + 2.0 * kh));
+      }
+
+      /**
+       * Rebuilds the wave spectral components whenever sea-state inputs change.
+       */
+      function rebuildWaveSpectrum() {
+        waveComponents = [];
+        const h = STATE.waterDepth;
+        const baseDirRad = (STATE.waveDirDeg * Math.PI) / 180.0;
+        const Tp = STATE.wavePeriod;
+        const Hs = STATE.waveHeight;
+        const wp = (2 * Math.PI) / Tp;
+        const kp = solveDispersion(wp, h);
+        const lambda = (2 * Math.PI) / kp;
+
+        // Update physics readout UI
+        document.getElementById('val-wavelength').textContent = lambda.toFixed(2) + ' m';
+
+        const hsRatio = bieselFlapTransfer(kp, h);
+        const stroke = Hs / Math.max(0.15, hsRatio);
+        const maxAngleRad = Math.min(0.42, Math.atan(stroke / (2 * h))); // Clamped to ~24 deg mechanical limit
+        document.getElementById('val-maxangle').textContent = ((maxAngleRad * 180) / Math.PI).toFixed(1) + '°';
+
+        if (STATE.spectrum === 'regular') {
+          waveComponents.push({
+            amp: Hs * 0.5,
+            omega: wp,
+            k: kp,
+            kx: kp * Math.sin(baseDirRad),
+            kz: kp * Math.cos(baseDirRad),
+            phase: 0,
+            flapGain: maxAngleRad / Math.max(0.01, Hs * 0.5),
+          });
+        } else {
+          // 12-component JONSWAP irregular spectrum with directional spreading
+          const numComp = 12;
+          const fp = 1.0 / Tp;
+          const gamma = 3.3;
+          let totalEnergy = 0;
+          const raw = [];
+
+          for (let i = 0; i < numComp; i++) {
+            const f = fp * (0.65 + (i / (numComp - 1)) * 1.15);
+            const sigma = f <= fp ? 0.07 : 0.09;
+            const r = Math.exp(-Math.pow(f - fp, 2) / (2 * sigma * sigma * fp * fp));
+            const S_f = Math.pow(f / fp, -5) * Math.exp(-1.25 * Math.pow(fp / f, 4)) * Math.pow(gamma, r);
+            totalEnergy += S_f;
+
+            const omega = 2 * Math.PI * f;
+            const k = solveDispersion(omega, h);
+            // Slight directional spreading around main direction
+            const spreadRad = baseDirRad + (((i % 5) - 2) * 0.09);
+            const transfer = bieselFlapTransfer(k, h);
+            raw.push({ S_f, omega, k, spreadRad, transfer, phase: (i * 2.39996) % (2 * Math.PI) });
+          }
+
+          // Normalize amplitudes so Hs = 4 * sqrt(m0)
+          const targetM0 = (Hs * Hs) / 16.0;
+          raw.forEach((c) => {
+            const amp = Math.sqrt(2 * (c.S_f / totalEnergy) * targetM0);
+            const flapGain = Math.min(1.4, 1.0 / Math.max(0.25, c.transfer * h));
+            waveComponents.push({
+              amp,
+              omega: c.omega,
+              k: c.k,
+              kx: c.k * Math.sin(c.spreadRad),
+              kz: c.k * Math.cos(c.spreadRad),
+              phase: c.phase,
+              flapGain,
+            });
+          });
+        }
+      }
+
+      /**
+       * Evaluates water surface elevation eta(x, z, t) and local slopes (dEta/dx, dEta/dz)
+       */
+      function evaluateWaveField(x, z, t) {
+        let eta = 0;
+        let dEdx = 0;
+        let dEdz = 0;
+        const zRel = z - STATE.paddleZ;
+
+        for (let i = 0; i < waveComponents.length; i++) {
+          const c = waveComponents[i];
+          const arg = c.omega * t - (c.kx * x + c.kz * zRel) + c.phase;
+          const cosA = Math.cos(arg);
+          const sinA = Math.sin(arg);
+          eta += c.amp * cosA;
+          dEdx += c.amp * c.kx * sinA;
+          dEdz += c.amp * c.kz * sinA;
+        }
+
+        // If Active Wave Absorption is OFF, add a simulated reflected standing-wave ripple
+        if (!STATE.awaEnabled) {
+          const c0 = waveComponents[0];
+          const refArg = c0.omega * t + c0.kz * zRel * 0.9 + 1.2;
+          eta += c0.amp * 0.24 * Math.cos(refArg);
+        }
+
+        return {
+          eta: eta * STATE.envelope,
+          dEdx: dEdx * STATE.envelope,
+          dEdz: dEdz * STATE.envelope,
+        };
+      }
+
+      // =========================================================================
+      // 3. THREE.JS 3D DIGITAL TWIN SCENE SETUP
+      // =========================================================================
+      let scene, camera, renderer, controls;
+      let paddleInstancedMesh = null;
+      let waterMesh = null;
+      let waterGeo = null;
+      let vesselGroup = null;
+      const dummyObj = new THREE.Object3D();
+
+      function initThreeScene() {
+        const container = document.getElementById('viewport-container');
+
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x060911);
+        scene.fog = new THREE.FogExp2(0x060911, 0.014);
+
+        camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.1, 200);
+        camera.position.set(18, 12.5, 19);
+
+        renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.setSize(container.clientWidth, container.clientHeight);
+        renderer.shadowMap.enabled = true;
+        container.appendChild(renderer.domElement);
+
+        controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.06;
+        controls.maxPolarAngle = Math.PI / 2 - 0.04;
+        controls.minDistance = 6;
+        controls.maxDistance = 55;
+        controls.target.set(0, 0.5, 0);
+
+        // Industrial Basin Lighting
+        const ambientLight = new THREE.AmbientLight(0x94a3b8, 0.7);
+        scene.add(ambientLight);
+
+        const keyLight = new THREE.DirectionalLight(0xe0f2fe, 1.2);
+        keyLight.position.set(14, 24, 16);
+        scene.add(keyLight);
+
+        const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.6);
+        rimLight.position.set(-18, 10, -14);
+        scene.add(rimLight);
+
+        buildBasinStructure();
+        buildWaterSurface();
+        buildNavalVessel();
+        rebuildPaddleBank(STATE.paddleCount);
+
+        window.addEventListener('resize', onWindowResize);
+      }
+
+      function buildBasinStructure() {
+        const W = STATE.tankWidth;
+        const L = STATE.tankLength;
+        const H = STATE.waterDepth + 1.4;
+
+        // Basin Floor
+        const floorGeo = new THREE.PlaneGeometry(W, L);
+        const floorMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.9, metalness: 0.1 });
+        const floor = new THREE.Mesh(floorGeo, floorMat);
+        floor.rotation.x = -Math.PI / 2;
+        floor.position.y = -STATE.waterDepth;
+        scene.add(floor);
+
+        // Floor Measurement Grid
+        const grid = new THREE.GridHelper(32, 32, 0x1e293b, 0x0f172a);
+        grid.position.y = -STATE.waterDepth + 0.02;
+        scene.add(grid);
+
+        // Industrial Concrete/Steel Side Walls
+        const wallMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7, metalness: 0.25 });
+        const wallThick = 0.6;
+
+        // Left & Right Walls
+        const sideGeo = new THREE.BoxGeometry(wallThick, H, L + wallThick * 2);
+        const leftWall = new THREE.Mesh(sideGeo, wallMat);
+        leftWall.position.set(-W / 2 - wallThick / 2, H / 2 - STATE.waterDepth, 0);
+        scene.add(leftWall);
+
+        const rightWall = new THREE.Mesh(sideGeo, wallMat);
+        rightWall.position.set(W / 2 + wallThick / 2, H / 2 - STATE.waterDepth, 0);
+        scene.add(rightWall);
+
+        // Back Wall behind Paddles (Actuator Gantry)
+        const backGeo = new THREE.BoxGeometry(W + wallThick * 2, H + 0.6, 1.2);
+        const backWall = new THREE.Mesh(backGeo, wallMat);
+        backWall.position.set(0, (H + 0.6) / 2 - STATE.waterDepth, STATE.paddleZ - 0.9);
+        scene.add(backWall);
+
+        // Far-End Passive Wave Absorption Beach (Sloped Mesh)
+        const beachGeo = new THREE.BoxGeometry(W, 0.3, 3.2);
+        const beachMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.8 });
+        const beach = new THREE.Mesh(beachGeo, beachMat);
+        beach.position.set(0, -0.3, L / 2 - 1.4);
+        beach.rotation.x = -0.38;
+        scene.add(beach);
+
+        // Front Glass Viewing Wall (Translucent)
+        const frontGeo = new THREE.BoxGeometry(W, H, 0.15);
+        const frontMat = new THREE.MeshPhysicalMaterial({
+          color: 0x38bdf8,
+          transparent: true,
+          opacity: 0.12,
+          roughness: 0.1,
+        });
+        const frontWall = new THREE.Mesh(frontGeo, frontMat);
+        frontWall.position.set(0, H / 2 - STATE.waterDepth, L / 2);
+        scene.add(frontWall);
+      }
+
+      /**
+       * Creates or rebuilds the N-paddle bank using InstancedMesh for 60 FPS at 256 axes.
+       * Geometry is shifted up by height/2 so rotation.x pivots accurately around the bottom hinge!
+       */
+      function rebuildPaddleBank(count) {
+        if (paddleInstancedMesh) {
+          scene.remove(paddleInstancedMesh);
+          paddleInstancedMesh.geometry.dispose();
+          paddleInstancedMesh.material.dispose();
+        }
+
+        const paddleHeight = STATE.waterDepth + 0.9;
+        const slotWidth = STATE.tankWidth / count;
+        const paddleWidth = Math.max(0.05, slotWidth * 0.86);
+        const paddleThick = 0.14;
+
+        const geo = new THREE.BoxGeometry(paddleWidth, paddleHeight, paddleThick);
+        // Shift geometry so local origin (0,0,0) is at the BOTTOM HINGE
+        geo.translate(0, paddleHeight / 2, 0);
+
+        const mat = new THREE.MeshStandardMaterial({
+          color: 0x38bdf8,
+          roughness: 0.35,
+          metalness: 0.65,
+        });
+
+        paddleInstancedMesh = new THREE.InstancedMesh(geo, mat, count);
+        paddleInstancedMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+
+        // Initialize per-instance colors
+        const color = new THREE.Color(0x38bdf8);
+        for (let i = 0; i < count; i++) {
+          paddleInstancedMesh.setColorAt(i, color);
+        }
+        scene.add(paddleInstancedMesh);
+
+        // Resize telemetry arrays & heatmap DOM
+        currentAngles = new Float32Array(count);
+        currentTorques = new Float32Array(count);
+        buildHeatmapGrid(count);
+      }
+
+      function buildWaterSurface() {
+        const segX = 72;
+        const segZ = 48;
+        waterGeo = new THREE.PlaneGeometry(STATE.tankWidth - 0.1, STATE.tankLength - 0.2, segX, segZ);
+        waterGeo.rotateX(-Math.PI / 2);
+
+        const waterMat = new THREE.MeshPhysicalMaterial({
+          color: 0x0284c7,
+          emissive: 0x082f49,
+          emissiveIntensity: 0.35,
+          roughness: 0.18,
+          metalness: 0.1,
+          transparent: true,
+          opacity: 0.78,
+          flatShading: false,
+          side: THREE.DoubleSide,
+        });
+
+        waterMesh = new THREE.Mesh(waterGeo, waterMat);
+        waterMesh.position.set(0, 0, 0);
+        scene.add(waterMesh);
+      }
+
+      /**
+       * Stylized 3D Submarine / Naval Vessel Model in the center of the basin
+       */
+      function buildNavalVessel() {
+        vesselGroup = new THREE.Group();
+
+        const hullMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.4, metalness: 0.6 });
+        const accentMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4, metalness: 0.3 });
+        const darkMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5, metalness: 0.7 });
+
+        // Main cylindrical hull aligned along Z axis
+        const bodyGeo = new THREE.CylinderGeometry(0.75, 0.72, 5.2, 24);
+        bodyGeo.rotateX(Math.PI / 2);
+        const body = new THREE.Mesh(bodyGeo, hullMat);
+        vesselGroup.add(body);
+
+        // Bow dome
+        const bowGeo = new THREE.SphereGeometry(0.75, 24, 16);
+        const bow = new THREE.Mesh(bowGeo, hullMat);
+        bow.position.z = -2.6;
+        vesselGroup.add(bow);
+
+        // Stern taper cone
+        const sternGeo = new THREE.ConeGeometry(0.72, 1.8, 24);
+        sternGeo.rotateX(Math.PI / 2);
+        const stern = new THREE.Mesh(sternGeo, hullMat);
+        stern.position.z = 3.5;
+        vesselGroup.add(stern);
+
+        // Conning Tower / Sail
+        const sailGeo = new THREE.BoxGeometry(0.5, 1.1, 1.4);
+        const sail = new THREE.Mesh(sailGeo, darkMat);
+        sail.position.set(0, 0.95, -0.5);
+        vesselGroup.add(sail);
+
+        // High-vis Orange Test Calibration Stripe
+        const stripeGeo = new THREE.BoxGeometry(0.54, 0.18, 1.44);
+        const stripe = new THREE.Mesh(stripeGeo, accentMat);
+        stripe.position.set(0, 1.25, -0.5);
+        vesselGroup.add(stripe);
+
+        // Forward Hydroplanes (Diving Planes)
+        const planeGeo = new THREE.BoxGeometry(2.1, 0.08, 0.45);
+        const planes = new THREE.Mesh(planeGeo, accentMat);
+        planes.position.set(0, 0.9, -0.5);
+        vesselGroup.add(planes);
+
+        // Aft Stabilizer Fins
+        const aftFinH = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.08, 0.5), darkMat);
+        aftFinH.position.set(0, 0, 3.2);
+        vesselGroup.add(aftFinH);
+
+        const aftFinV = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.6, 0.5), darkMat);
+        aftFinV.position.set(0, 0, 3.2);
+        vesselGroup.add(aftFinV);
+
+        vesselGroup.position.set(0, -0.15, 0.5);
+        scene.add(vesselGroup);
+      }
+
+      // =========================================================================
+      // 4. TELEMETRY UI: HEATMAP GRID & REAL-TIME OSCILLOSCOPE
+      // =========================================================================
+      let heatmapCells = [];
+      let scopeCanvas, scopeCtx;
+      const scopeBufferTarget = new Array(160).fill(0);
+      const scopeBufferAwa = new Array(160).fill(0);
+
+      function buildHeatmapGrid(count) {
+        const grid = document.getElementById('heatmap-grid');
+        grid.innerHTML = '';
+        heatmapCells = [];
+
+        // Choose clean columns so cells stay crisp
+        const cols = count === 256 ? 32 : count === 128 ? 32 : count === 64 ? 16 : 16;
+        grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+        document.getElementById('lbl-heatmap-count').textContent = `${count} Axes`;
+
+        const frag = document.createDocumentFragment();
+        for (let i = 0; i < count; i++) {
+          const cell = document.createElement('div');
+          cell.className = 'w-full h-2.5 sm:h-3 rounded-[2px] bg-emerald-500/80 transition-colors duration-75';
+          cell.title = `Paddle #${i + 1}`;
+          frag.appendChild(cell);
+          heatmapCells.push(cell);
+        }
+        grid.appendChild(frag);
+      }
+
+      function initOscilloscope() {
+        scopeCanvas = document.getElementById('scope-canvas');
+        scopeCtx = scopeCanvas.getContext('2d');
+        resizeScope();
+      }
+
+      function resizeScope() {
+        if (!scopeCanvas) return;
+        const rect = scopeCanvas.parentElement.getBoundingClientRect();
+        scopeCanvas.width = Math.max(200, Math.floor(rect.width));
+        scopeCanvas.height = Math.max(80, Math.floor(rect.height));
+      }
+
+      function drawOscilloscope(targetVal, awaVal) {
+        scopeBufferTarget.push(targetVal);
+        scopeBufferTarget.shift();
+        scopeBufferAwa.push(awaVal);
+        scopeBufferAwa.shift();
+
+        const w = scopeCanvas.width;
+        const h = scopeCanvas.height;
+        const mid = h / 2;
+
+        scopeCtx.clearRect(0, 0, w, h);
+
+        // Background grid lines
+        scopeCtx.strokeStyle = '#1e293b';
+        scopeCtx.lineWidth = 1;
+        scopeCtx.beginPath();
+        scopeCtx.moveTo(0, mid);
+        scopeCtx.lineTo(w, mid);
+        scopeCtx.moveTo(0, mid * 0.5);
+        scopeCtx.lineTo(w, mid * 0.5);
+        scopeCtx.moveTo(0, mid * 1.5);
+        scopeCtx.lineTo(w, mid * 1.5);
+        scopeCtx.stroke();
+
+        // Draw Target Angle Waveform (Cyan)
+        scopeCtx.strokeStyle = '#38bdf8';
+        scopeCtx.lineWidth = 1.8;
+        scopeCtx.beginPath();
+        for (let i = 0; i < scopeBufferTarget.length; i++) {
+          const x = (i / (scopeBufferTarget.length - 1)) * w;
+          const y = mid - scopeBufferTarget[i] * (h * 0.38);
+          if (i === 0) scopeCtx.moveTo(x, y);
+          else scopeCtx.lineTo(x, y);
+        }
+        scopeCtx.stroke();
+
+        // Draw AWA Force-Feedback Waveform (Emerald)
+        scopeCtx.strokeStyle = STATE.isEstop ? '#ef4444' : '#10b981';
+        scopeCtx.lineWidth = 1.5;
+        scopeCtx.beginPath();
+        for (let i = 0; i < scopeBufferAwa.length; i++) {
+          const x = (i / (scopeBufferAwa.length - 1)) * w;
+          const y = mid - scopeBufferAwa[i] * (h * 0.34);
+          if (i === 0) scopeCtx.moveTo(x, y);
+          else scopeCtx.lineTo(x, y);
+        }
+        scopeCtx.stroke();
+      }
+
+      // =========================================================================
+      // 5. REAL-TIME ANIMATION LOOP (60 FPS)
+      // =========================================================================
+      let lastTime = performance.now();
+      let frameCount = 0;
+      let fpsTimer = 0;
+      const tmpColor = new THREE.Color();
+
+      function animate(now) {
+        requestAnimationFrame(animate);
+
+        const dt = Math.min(0.05, (now - lastTime) / 1000);
+        lastTime = now;
+
+        // FPS Counter & Simulated EtherCAT Jitter
+        frameCount++;
+        fpsTimer += dt;
+        if (fpsTimer >= 0.5) {
+          document.getElementById('val-fps').textContent = Math.round(frameCount / fpsTimer);
+          const jitter = (0.03 + Math.random() * 0.02).toFixed(2);
+          document.getElementById('val-jitter').textContent = jitter + ' ms';
+          frameCount = 0;
+          fpsTimer = 0;
+        }
+
+        // Soft Ramp-Up / E-STOP Soft Ramp-Down Envelope
+        const targetEnv = (STATE.isPlaying && !STATE.isEstop) ? 1.0 : 0.0;
+        const rampRate = STATE.isEstop ? 0.85 : 0.65; // Smooth cosine-like deceleration
+        if (STATE.envelope < targetEnv) {
+          STATE.envelope = Math.min(targetEnv, STATE.envelope + dt * rampRate);
+        } else if (STATE.envelope > targetEnv) {
+          STATE.envelope = Math.max(targetEnv, STATE.envelope - dt * rampRate);
+        }
+
+        if (STATE.envelope > 0.001 || STATE.isPlaying) {
+          STATE.simTime += dt;
+        }
+
+        const t = STATE.simTime;
+        const N = STATE.paddleCount;
+        const slotW = STATE.tankWidth / N;
+
+        // 1) Update N Hinged Flap Paddles (InstancedMesh)
+        for (let i = 0; i < N; i++) {
+          const x = -STATE.tankWidth / 2 + (i + 0.5) * slotW;
+          let theta = 0;
+          for (let m = 0; m < waveComponents.length; m++) {
+            const c = waveComponents[m];
+            const arg = c.omega * t - c.kx * x + c.phase;
+            theta += c.amp * c.flapGain * Math.sin(arg);
+          }
+          theta = Math.max(-0.42, Math.min(0.42, theta)) * STATE.envelope;
+          currentAngles[i] = theta;
+          currentTorques[i] = Math.abs(theta) / 0.32; // Normalized load 0..1+
+
+          dummyObj.position.set(x, -STATE.waterDepth, STATE.paddleZ);
+          dummyObj.rotation.set(theta, 0, 0);
+          dummyObj.updateMatrix();
+          paddleInstancedMesh.setMatrixAt(i, dummyObj.matrix);
+
+          // Color paddle subtly by load / E-STOP
+          if (STATE.isEstop) {
+            tmpColor.setHex(0xef4444);
+          } else if (currentTorques[i] > 0.78) {
+            tmpColor.setHex(0xf59e0b);
+          } else {
+            tmpColor.setHex(0x38bdf8);
+          }
+          paddleInstancedMesh.setColorAt(i, tmpColor);
+        }
+        paddleInstancedMesh.instanceMatrix.needsUpdate = true;
+        if (paddleInstancedMesh.instanceColor) paddleInstancedMesh.instanceColor.needsUpdate = true;
+
+        // 2) Update 3D Water Surface Mesh Vertices
+        const posAttr = waterGeo.attributes.position;
+        for (let i = 0; i < posAttr.count; i++) {
+          const vx = posAttr.getX(i);
+          const vz = posAttr.getZ(i);
+          // Slight passive beach damping near far wall (+Z)
+          const beachFactor = vz > 6.5 ? Math.max(0.1, 1.0 - (vz - 6.5) / 4.0) : 1.0;
+          const field = evaluateWaveField(vx, vz, t);
+          posAttr.setY(i, field.eta * beachFactor);
+        }
+        posAttr.needsUpdate = true;
+        waterGeo.computeVertexNormals();
+
+        // 3) Update Naval Vessel 6-DOF (Heave, Pitch, Roll)
+        if (vesselGroup) {
+          const vField = evaluateWaveField(vesselGroup.position.x, vesselGroup.position.z, t);
+          const targetY = -0.15 + vField.eta * 0.85;
+          const targetPitch = Math.atan(vField.dEdz) * 0.75;
+          const targetRoll = -Math.atan(vField.dEdx) * 0.85;
+
+          vesselGroup.position.y += (targetY - vesselGroup.position.y) * 0.15;
+          vesselGroup.rotation.x += (targetPitch - vesselGroup.rotation.x) * 0.12;
+          vesselGroup.rotation.z += (targetRoll - vesselGroup.rotation.z) * 0.12;
+
+          // Update Vessel HUD
+          document.getElementById('hud-heave').textContent = (vField.eta >= 0 ? '+' : '') + vField.eta.toFixed(2) + ' m';
+          document.getElementById('hud-pitch').textContent = (targetPitch >= 0 ? '+' : '') + ((targetPitch * 180) / Math.PI).toFixed(1) + '°';
+          document.getElementById('hud-roll').textContent = (targetRoll >= 0 ? '+' : '') + ((targetRoll * 180) / Math.PI).toFixed(1) + '°';
+        }
+
+        // 4) Update Bottom Heatmap Grid
+        for (let i = 0; i < heatmapCells.length; i++) {
+          const cell = heatmapCells[i];
+          if (STATE.isEstop) {
+            cell.style.backgroundColor = '#ef4444';
+          } else {
+            const load = currentTorques[i];
+            if (load > 0.78) {
+              cell.style.backgroundColor = '#f59e0b'; // Amber high load
+            } else {
+              // Dynamic emerald intensity based on angle
+              const alpha = 0.35 + Math.min(0.65, load * 0.85);
+              cell.style.backgroundColor = `rgba(16, 185, 129, ${alpha.toFixed(2)})`;
+            }
+          }
+        }
+
+        // 5) Update Oscilloscope (Center Axis)
+        const midIdx = Math.floor(N / 2);
+        const normTarget = currentAngles[midIdx] / 0.35;
+        const awaNoise = STATE.awaEnabled ? 0.04 * Math.sin(t * 9.0) : 0.28 * Math.cos(t * 5.2);
+        const normAwa = (normTarget * 0.88 + awaNoise) * STATE.envelope;
+        drawOscilloscope(normTarget, normAwa);
+
+        controls.update();
+        renderer.render(scene, camera);
+      }
+
+      // =========================================================================
+      // 6. UI EVENT LISTENERS & CAMERA PRESETS
+      // =========================================================================
+      function bindUIEvents() {
+        // Spectrum buttons
+        const btnReg = document.getElementById('btn-spec-regular');
+        const btnJon = document.getElementById('btn-spec-jonswap');
+
+        btnReg.addEventListener('click', () => {
+          STATE.spectrum = 'regular';
+          btnReg.className = 'py-1.5 px-2 rounded-md text-xs font-medium transition-all bg-sky-500/20 text-sky-300 border border-sky-500/40';
+          btnJon.className = 'py-1.5 px-2 rounded-md text-xs font-medium transition-all text-slate-400 hover:text-slate-200 border border-transparent';
+          rebuildWaveSpectrum();
+        });
+
+        btnJon.addEventListener('click', () => {
+          STATE.spectrum = 'jonswap';
+          btnJon.className = 'py-1.5 px-2 rounded-md text-xs font-medium transition-all bg-sky-500/20 text-sky-300 border border-sky-500/40';
+          btnReg.className = 'py-1.5 px-2 rounded-md text-xs font-medium transition-all text-slate-400 hover:text-slate-200 border border-transparent';
+          rebuildWaveSpectrum();
+        });
+
+        // Sliders
+        document.getElementById('slider-height').addEventListener('input', (e) => {
+          STATE.waveHeight = parseFloat(e.target.value);
+          document.getElementById('lbl-height').textContent = STATE.waveHeight.toFixed(2) + ' m';
+          rebuildWaveSpectrum();
+        });
+
+        document.getElementById('slider-period').addEventListener('input', (e) => {
+          STATE.wavePeriod = parseFloat(e.target.value);
+          document.getElementById('lbl-period').textContent = STATE.wavePeriod.toFixed(2) + ' s';
+          rebuildWaveSpectrum();
+        });
+
+        document.getElementById('slider-dir').addEventListener('input', (e) => {
+          STATE.waveDirDeg = parseInt(e.target.value, 10);
+          document.getElementById('lbl-dir').textContent = (STATE.waveDirDeg > 0 ? '+' : '') + STATE.waveDirDeg + '°';
+          rebuildWaveSpectrum();
+        });
+
+        // Paddle Count Selector
+        document.querySelectorAll('.paddle-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const count = parseInt(btn.getAttribute('data-paddles'), 10);
+            STATE.paddleCount = count;
+            document.querySelectorAll('.paddle-btn').forEach((b) => {
+              b.className = 'paddle-btn py-1.5 rounded-md text-xs font-mono font-medium bg-slate-950 text-slate-400 border border-slate-800 hover:border-slate-600';
+            });
+            btn.className = 'paddle-btn py-1.5 rounded-md text-xs font-mono font-medium bg-sky-500/20 text-sky-300 border border-sky-500/50';
+            rebuildPaddleBank(count);
+          });
+        });
+
+        // AWA Toggle
+        const toggleAwa = document.getElementById('toggle-awa');
+        toggleAwa.addEventListener('click', () => {
+          STATE.awaEnabled = !STATE.awaEnabled;
+          toggleAwa.setAttribute('aria-checked', String(STATE.awaEnabled));
+          toggleAwa.className = STATE.awaEnabled
+            ? 'w-11 h-6 rounded-full bg-emerald-500 p-0.5 transition-colors flex items-center justify-end'
+            : 'w-11 h-6 rounded-full bg-slate-700 p-0.5 transition-colors flex items-center justify-start';
+        });
+
+        // Shadow / Live EtherCAT Toggle
+        const toggleLive = document.getElementById('toggle-live');
+        const badgeMode = document.getElementById('badge-mode');
+        const lblEthercatSub = document.getElementById('lbl-ethercat-sub');
+        toggleLive.addEventListener('click', () => {
+          STATE.liveMode = !STATE.liveMode;
+          toggleLive.setAttribute('aria-checked', String(STATE.liveMode));
+          toggleLive.className = STATE.liveMode
+            ? 'w-11 h-6 rounded-full bg-sky-500 p-0.5 transition-colors flex items-center justify-end'
+            : 'w-11 h-6 rounded-full bg-slate-700 p-0.5 transition-colors flex items-center justify-start';
+
+          if (STATE.liveMode) {
+            badgeMode.className = 'flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-sky-500/15 border border-sky-500/40 text-sky-300';
+            badgeMode.innerHTML = '<span>LIVE ETHERCAT ACTIVE</span>';
+            lblEthercatSub.textContent = 'Streaming CiA 402 PDOs (1 kHz)';
+            lblEthercatSub.className = 'text-[10px] text-sky-400';
+          } else {
+            badgeMode.className = 'flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-500/10 border border-amber-500/30 text-amber-300';
+            badgeMode.innerHTML = '<span>SHADOW MODE</span>';
+            lblEthercatSub.textContent = 'Shadow Twin Only (Safe)';
+            lblEthercatSub.className = 'text-[10px] text-amber-400';
+          }
+        });
+
+        // Play / Pause
+        const btnPlay = document.getElementById('btn-play');
+        btnPlay.addEventListener('click', () => {
+          if (STATE.isEstop) return;
+          STATE.isPlaying = !STATE.isPlaying;
+          document.getElementById('play-icon').innerHTML = STATE.isPlaying ? '&#10074;&#10074;' : '&#9654;';
+          document.getElementById('play-text').textContent = STATE.isPlaying ? 'PAUSE' : 'START WAVES';
+        });
+
+        // E-STOP Soft Ramp-Down
+        document.getElementById('btn-estop').addEventListener('click', () => {
+          STATE.isEstop = true;
+          STATE.isPlaying = false;
+          document.getElementById('estop-banner').classList.remove('hidden');
+          document.getElementById('play-icon').innerHTML = '&#9654;';
+          document.getElementById('play-text').textContent = 'LOCKED';
+          const badgeSync = document.getElementById('badge-sync');
+          badgeSync.className = 'flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-red-500/15 border border-red-500/40 text-red-400';
+          badgeSync.innerHTML = '<span class="w-2 h-2 rounded-full bg-red-500"></span><span>STO / E-STOP ACTIVE</span>';
+        });
+
+        // Reset / Arm
+        document.getElementById('btn-reset').addEventListener('click', () => {
+          STATE.isEstop = false;
+          STATE.isPlaying = true;
+          document.getElementById('estop-banner').classList.add('hidden');
+          document.getElementById('play-icon').innerHTML = '&#10074;&#10074;';
+          document.getElementById('play-text').textContent = 'PAUSE';
+          const badgeSync = document.getElementById('badge-sync');
+          badgeSync.className = 'flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-emerald-400';
+          badgeSync.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span><span>1 kHz Sync: LOCKED</span>';
+        });
+
+        // Camera Presets
+        document.querySelectorAll('.cam-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const mode = btn.getAttribute('data-cam');
+            if (mode === 'iso') {
+              camera.position.set(18, 12.5, 19);
+              controls.target.set(0, 0.5, 0);
+            } else if (mode === 'paddles') {
+              camera.position.set(11, 4.5, -1.5);
+              controls.target.set(0, -0.5, -10);
+            } else if (mode === 'vessel') {
+              camera.position.set(6.5, 3.2, 6.5);
+              controls.target.set(0, 0, 0.5);
+            } else if (mode === 'top') {
+              camera.position.set(0, 32, 0.1);
+              controls.target.set(0, 0, 0);
+            }
+          });
+        });
+      }
+
+      function onWindowResize() {
+        const container = document.getElementById('viewport-container');
+        if (!container || !renderer || !camera) return;
+        camera.aspect = container.clientWidth / container.clientHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(container.clientWidth, container.clientHeight);
+        resizeScope();
+      }
+
+      // =========================================================================
+      // 7. BOOTSTRAP ON WINDOW LOAD
+      // =========================================================================
+      window.onload = function () {
+        rebuildWaveSpectrum();
+        initThreeScene();
+        initOscilloscope();
+        bindUIEvents();
+        requestAnimationFrame(animate);
+      };
+    })();
+  </script>
+</body>
+</html>

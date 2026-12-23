@@ -1,0 +1,479 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:wavetwin3d:basin-config:1.0.0",
+  "title": "WaveTwin 3D basin configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "basin",
+    "paddle_count",
+    "paddle_defaults",
+    "paddles",
+    "control",
+    "ethercat",
+    "awa",
+    "commissioning"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "basin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "width_m",
+        "length_m",
+        "still_water_depth_m",
+        "water_density_kg_m3",
+        "gravity_m_s2"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "width_m": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Extent along +x."
+        },
+        "length_m": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Extent along +y."
+        },
+        "still_water_depth_m": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "water_density_kg_m3": {
+          "type": "number",
+          "minimum": 900,
+          "maximum": 1100
+        },
+        "gravity_m_s2": {
+          "type": "number",
+          "minimum": 9.7,
+          "maximum": 9.9
+        }
+      }
+    },
+    "paddle_count": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1024,
+      "description": "N. Must equal the length of paddles[]."
+    },
+    "paddle_defaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "width_m",
+        "hinge_depth_m",
+        "flap_height_m",
+        "max_angle_deg",
+        "max_angular_velocity_deg_s",
+        "max_angular_acceleration_deg_s2",
+        "neighbor_differential_limit_deg"
+      ],
+      "properties": {
+        "width_m": {
+          "$ref": "#/$defs/limit_width_m"
+        },
+        "hinge_depth_m": {
+          "$ref": "#/$defs/limit_hinge_depth_m"
+        },
+        "flap_height_m": {
+          "$ref": "#/$defs/limit_flap_height_m"
+        },
+        "max_angle_deg": {
+          "$ref": "#/$defs/limit_max_angle_deg"
+        },
+        "max_angular_velocity_deg_s": {
+          "$ref": "#/$defs/limit_max_angular_velocity_deg_s"
+        },
+        "max_angular_acceleration_deg_s2": {
+          "$ref": "#/$defs/limit_max_angular_acceleration_deg_s2"
+        },
+        "neighbor_differential_limit_deg": {
+          "$ref": "#/$defs/limit_neighbor_differential_limit_deg"
+        }
+      }
+    },
+    "paddles": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/paddle"
+      }
+    },
+    "control": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ethercat_cycle_us",
+        "telemetry_rate_hz",
+        "trajectory_knot_rate_hz",
+        "trajectory_min_lead_ms",
+        "ramp_up_s",
+        "ramp_down_s",
+        "operator_heartbeat_timeout_ms"
+      ],
+      "properties": {
+        "ethercat_cycle_us": {
+          "enum": [
+            500,
+            1000,
+            2000,
+            4000
+          ]
+        },
+        "telemetry_rate_hz": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120
+        },
+        "trajectory_knot_rate_hz": {
+          "type": "integer",
+          "minimum": 20,
+          "maximum": 500
+        },
+        "trajectory_min_lead_ms": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 5000,
+          "description": "Underrun below this buffered lead triggers a coordinated ramp-down."
+        },
+        "ramp_up_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 60
+        },
+        "ramp_down_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 60
+        },
+        "operator_heartbeat_timeout_ms": {
+          "type": "integer",
+          "minimum": 200,
+          "maximum": 10000
+        }
+      }
+    },
+    "ethercat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hal",
+        "ams_net_id",
+        "ads_port",
+        "segment_count",
+        "max_axes_per_segment",
+        "kinematics",
+        "rated_torque_nm",
+        "max_torque_percent"
+      ],
+      "properties": {
+        "hal": {
+          "enum": [
+            "sim",
+            "twincat_ads"
+          ]
+        },
+        "ams_net_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d{1,3}(\\.\\d{1,3}){5}$"
+        },
+        "ads_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "segment_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "max_axes_per_segment": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "kinematics": {
+          "$ref": "#/$defs/kinematics"
+        },
+        "rated_torque_nm": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Must match drive object 0x6076 (which is in mNm)."
+        },
+        "max_torque_percent": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 300
+        }
+      }
+    },
+    "awa": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled_by_default",
+        "max_correction_deg",
+        "force_full_scale_n"
+      ],
+      "properties": {
+        "enabled_by_default": {
+          "type": "boolean"
+        },
+        "max_correction_deg": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 45
+        },
+        "force_full_scale_n": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "commissioning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "limits_verified",
+        "kinematics_verified",
+        "approved_by",
+        "approved_on"
+      ],
+      "properties": {
+        "limits_verified": {
+          "type": "boolean"
+        },
+        "kinematics_verified": {
+          "type": "boolean"
+        },
+        "approved_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "approved_on": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "paddle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "x_m",
+        "y_m",
+        "wall_normal",
+        "right_neighbor_id",
+        "ethercat"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1024,
+          "description": "1-based and contiguous. Array index = id - 1."
+        },
+        "x_m": {
+          "type": "number",
+          "description": "Hinge-axis centre x."
+        },
+        "y_m": {
+          "type": "number",
+          "description": "Hinge-axis centre y."
+        },
+        "wall_normal": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "number",
+              "minimum": -1,
+              "maximum": 1
+            },
+            {
+              "type": "number",
+              "minimum": -1,
+              "maximum": 1
+            }
+          ],
+          "items": false,
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "Unit vector [nx, ny] pointing from the wall into the water."
+        },
+        "right_neighbor_id": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 1024,
+          "description": "Mechanically adjacent paddle, or null at a wall end or gap."
+        },
+        "ethercat": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "segment",
+            "axis_index"
+          ],
+          "properties": {
+            "segment": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
+            },
+            "axis_index": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 256,
+              "description": "1-based axis order within the segment."
+            }
+          }
+        },
+        "overrides": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "width_m": {
+              "$ref": "#/$defs/limit_width_m"
+            },
+            "hinge_depth_m": {
+              "$ref": "#/$defs/limit_hinge_depth_m"
+            },
+            "flap_height_m": {
+              "$ref": "#/$defs/limit_flap_height_m"
+            },
+            "max_angle_deg": {
+              "$ref": "#/$defs/limit_max_angle_deg"
+            },
+            "max_angular_velocity_deg_s": {
+              "$ref": "#/$defs/limit_max_angular_velocity_deg_s"
+            },
+            "max_angular_acceleration_deg_s2": {
+              "$ref": "#/$defs/limit_max_angular_acceleration_deg_s2"
+            },
+            "neighbor_differential_limit_deg": {
+              "$ref": "#/$defs/limit_neighbor_differential_limit_deg"
+            }
+          },
+          "description": "Per-paddle replacements for paddle_defaults."
+        }
+      }
+    },
+    "kinematics": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "counts_per_rad",
+            "invert"
+          ],
+          "properties": {
+            "type": {
+              "const": "linear"
+            },
+            "counts_per_rad": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "invert": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "angle_deg",
+            "position_counts"
+          ],
+          "properties": {
+            "type": {
+              "const": "table"
+            },
+            "angle_deg": {
+              "type": "array",
+              "minItems": 2,
+              "items": {
+                "type": "number"
+              }
+            },
+            "position_counts": {
+              "type": "array",
+              "minItems": 2,
+              "items": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      ],
+      "description": "Flap angle to drive position. Use 'table' for rod or crank linkages, which are non-linear."
+    },
+    "limit_width_m": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "Flap face width; must not exceed the pitch to either neighbour."
+    },
+    "limit_hinge_depth_m": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "Vertical distance from still water level DOWN to the hinge axis."
+    },
+    "limit_flap_height_m": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "Hinge axis to flap top edge."
+    },
+    "limit_max_angle_deg": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 45,
+      "description": "Symmetric limit about vertical: |theta| <= value."
+    },
+    "limit_max_angular_velocity_deg_s": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "limit_max_angular_acceleration_deg_s2": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "limit_neighbor_differential_limit_deg": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "|theta_i - theta_right_neighbor| limit. The lower of the two paddles' values applies."
+    }
+  }
+}
