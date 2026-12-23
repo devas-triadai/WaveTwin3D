@@ -1,5 +1,5 @@
 import { DEG } from '../format';
-import { useHmi } from '../state/store';
+import { useHmi, useReplaying, useShownHead } from '../state/store';
 import { telemetry } from '../state/telemetry';
 import { useCanvas } from './useCanvas';
 
@@ -18,7 +18,8 @@ function nice(value: number, least: number): number {
 
 export function ScopePanel() {
   const selected = useHmi((s) => s.selected);
-  const live = useHmi((s) => s.link === 'live');
+  const replaying = useReplaying();
+  const live = useShownHead() !== null;
 
   const canvas = useCanvas((c, width, height) => {
     const { history, frame } = telemetry;
@@ -68,7 +69,7 @@ export function ScopePanel() {
       c.moveTo(x, M.top);
       c.lineTo(x, M.top + h);
       c.stroke();
-      c.fillText(s === WINDOW_S ? 'now' : `−${WINDOW_S - s} s`, x, height - 8);
+      c.fillText(s === WINDOW_S ? (replaying ? 'here' : 'now') : `−${WINDOW_S - s} s`, x, height - 8);
     }
     if (!history || rows.length < 2) return;
 
@@ -99,6 +100,7 @@ export function ScopePanel() {
     <section className="panel min-w-0 flex-1">
       <header className="panel-title">
         <h2>Oscilloscope · Paddle P{selected}</h2>
+        {replaying && <span className="replay-tag">Replay</span>}
       </header>
       <div className="flex min-h-0 flex-1 flex-col gap-1 p-3 pt-2">
         <div className="flex flex-wrap gap-x-4 text-xs text-slate-200">

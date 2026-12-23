@@ -91,6 +91,15 @@ export class Water {
     this.celerity2 = Math.min(omega / k, limit) ** 2;
   }
 
+  /** Calm water, as at the start. */
+  reset(): void {
+    this.eta.fill(0);
+    this.speed.fill(0);
+    this.rate.fill(0);
+    this.previous = null;
+    this.pending = 0;
+  }
+
   /** Advance by the time between two telemetry frames. */
   update(actual: Float32Array, dt: number): void {
     if (this.previous && dt > 0) {

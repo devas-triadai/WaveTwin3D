@@ -66,6 +66,25 @@ export function toSeaState(f: SeaForm): SeaState {
   };
 }
 
+/** The form that gives back this sea state. Inputs it does not use keep their value. */
+export function fromSeaState(sea: SeaState, f: SeaForm): SeaForm {
+  const modeForm = (m: WaveMode | null, old: ModeForm): ModeForm =>
+    m ? { hs: String(m.hs_m), tp: String(m.tp_s), shape: String(m.shape) } : old;
+  return {
+    spectrum: sea.spectrum,
+    hs: sea.hs_m === null ? f.hs : String(sea.hs_m),
+    tp: sea.tp_s === null ? f.tp : String(sea.tp_s),
+    direction: String(sea.direction_deg),
+    gamma: String(sea.gamma),
+    spreading: sea.spectrum === 'regular' ? f.spreading : sea.spreading_s === null ? '' : String(sea.spreading_s),
+    correction: sea.correction,
+    duration: String(sea.duration_s),
+    seed: String(sea.seed),
+    swell: modeForm(sea.swell, f.swell),
+    windSea: modeForm(sea.wind_sea, f.windSea),
+  };
+}
+
 /** Heights are rounded down only, so a suggested safe height never grows. */
 const height = (value: number) => String(Math.floor(value * 1e4 + 1e-6) / 1e4);
 

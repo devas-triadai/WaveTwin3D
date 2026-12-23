@@ -3,6 +3,7 @@
 from .base import (
     DriverError,
     DriverFeedback,
+    Kinematics,
     MotionDriver,
     NotCommissionedError,
     require_commissioned,
@@ -17,6 +18,7 @@ __all__ = [
     "DriverFeedback",
     "FaultKind",
     "Goal",
+    "Kinematics",
     "MotionDriver",
     "NotCommissionedError",
     "TwinCatAdsDriver",

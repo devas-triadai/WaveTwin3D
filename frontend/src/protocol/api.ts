@@ -116,6 +116,63 @@ export interface PaddleDrive {
   names: string[];
 }
 
+export interface Preset {
+  id: number;
+  name: string;
+  sea_state: SeaState;
+  notes: string;
+}
+
+export interface Recording {
+  session_id: string;
+  name: string;
+  started_at: string;
+}
+export interface Session {
+  id: string;
+  name: string;
+  file: string;
+  status: 'recording' | 'complete' | 'interrupted' | 'failed' | 'missing';
+  started_at: string;
+  duration_s: number;
+  frames: number;
+  dropped_frames: number;
+  mode: Mode;
+  simulated: boolean;
+  sea_state: SeaState | null;
+  size_bytes: number;
+}
+export interface Sessions {
+  folder: string;
+  sessions: Session[];
+  problems: { file: string; message: string }[];
+}
+
+export type ReplayEvent =
+  | { time_s: number; type: 'state'; data: { state: SystemState; reason: string } }
+  | { time_s: number; type: 'sea_state'; data: { sea_state: SeaState | null } };
+export interface ReplayStatus {
+  session_id: string;
+  name: string;
+  started_at: string;
+  mode: Mode;
+  complete: boolean;
+  dropped_frames: number;
+  state: 'playing' | 'paused';
+  speed: number;
+  frame_count: number;
+  position_s: number;
+  duration_s: number;
+  error: string | null;
+}
+/** The parts that are sent only when a session is opened. */
+export interface ReplayDetails extends ReplayStatus {
+  config: BasinConfig;
+  config_crc32: number;
+  first_seq: number;
+  events: ReplayEvent[];
+}
+
 export class ApiError extends Error {
   constructor(
     readonly code: string,
@@ -183,4 +240,20 @@ export const api = {
     post<{ injected: InjectedFault[] }>('faults/inject', { paddle_id, kind }),
   clear: (paddle_id: number | null) =>
     post<{ injected: InjectedFault[] }>('faults/clear', { paddle_id }),
+
+  presets: () => request<{ presets: Preset[] }>('presets', {}),
+  savePreset: (name: string, sea_state: SeaState, overwrite: boolean) =>
+    post<Preset>('presets', { name, sea_state, overwrite }),
+  deletePreset: (id: number) => request<object>(`presets/${id}`, { method: 'DELETE' }),
+
+  sessions: () => request<Sessions>('sessions', {}, 60_000),
+  record: () => post<Recording>('recording/start'),
+  stopRecording: () => post<Session>('recording/stop', undefined, 60_000),
+  openReplay: (session_id: string) => post<ReplayDetails>('replay/start', { session_id }, 60_000),
+  play: () => post<ReplayStatus>('replay/play'),
+  speed: (speed: number) => post<ReplayStatus>('replay/speed', { speed }),
+  pause: () => post<ReplayStatus>('replay/pause'),
+  seek: (position_s: number) => post<ReplayStatus>('replay/seek', { position_s }),
+  step: (step: number) => post<ReplayStatus>('replay/seek', { step }),
+  closeReplay: () => post<object>('replay/stop'),
 };

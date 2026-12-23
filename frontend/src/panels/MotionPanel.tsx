@@ -1,5 +1,5 @@
 import { api } from '../protocol/api';
-import { command, quickStop, useHmi, useSystemState } from '../state/store';
+import { command, quickStop, useHmi, useReplaying, useSystemState } from '../state/store';
 
 /** What the operator can do next, in one line. */
 const HINTS: Record<string, string> = {
@@ -15,6 +15,7 @@ const HINTS: Record<string, string> = {
 
 export function MotionPanel() {
   const state = useSystemState();
+  const replaying = useReplaying();
   const busy = useHmi((s) => s.busy);
   const loaded = useHmi((s) => !!s.status?.sea_state);
   const notice = useHmi((s) => s.notice);
@@ -29,12 +30,12 @@ export function MotionPanel() {
       <header className="panel-title">
         <h2>Motion</h2>
         <span className="num text-xs text-slate-300" data-testid="motion-state">
-          {state ?? 'UNKNOWN'} · {(envelope * 100).toFixed(0)}%
+          {replaying ? 'LOCKED · REPLAY' : `${state ?? 'UNKNOWN'} · ${(envelope * 100).toFixed(0)}%`}
         </span>
       </header>
       <div className="space-y-2 p-3">
         <p className="text-xs text-slate-300" aria-live="polite">
-          {busy ? `${busy}…` : state ? HINTS[state] : 'No live state. Only Quick Stop is available.'}
+          {replaying ? 'Locked while a recording is replayed. Quick Stop still acts on the live system.' : busy ? `${busy}…` : state ? HINTS[state] : 'No live state. Only Quick Stop is available.'}
           {needsSea && !busy && ' Load a sea state before Start.'}
         </p>
         {notice && (

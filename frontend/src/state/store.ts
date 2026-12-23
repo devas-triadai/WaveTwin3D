@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import {
   ApiError, api,
-  type BasinConfig, type PaddleDrive, type Preflight, type SeaState, type Segment, type Status,
+  type BasinConfig, type PaddleDrive, type Preflight, type Recording, type ReplayDetails, type SeaState, type Segment, type Status,
 } from '../protocol/api';
 import type { Mode, SystemState } from '../protocol/frame';
 
@@ -13,6 +13,7 @@ export interface Head {
   mode: Mode;
   flags: number;
   envelope: number;
+  timeS: number; // session clock during replay
   waveTimeS: number;
   jitterUs: number;
   execUs: number;
@@ -40,8 +41,11 @@ export interface PreflightRun {
 interface Hmi {
   link: Link;
   linkError: string | null;
-  config: BasinConfig | null;
-  head: Head | null;
+  config: BasinConfig | null; // of the basin on screen: the session's own one during replay
+  head: Head | null; // always the live system
+  recording: Recording | null;
+  replay: ReplayDetails | null;
+  replayHead: Head | null;
   segments: Segment[];
   status: Status | null;
   drive: PaddleDrive | null;
@@ -57,6 +61,9 @@ export const useHmi = create<Hmi>(() => ({
   linkError: null,
   config: null,
   head: null,
+  recording: null,
+  replay: null,
+  replayHead: null,
   segments: [],
   status: null,
   drive: null,
@@ -70,8 +77,17 @@ export const useHmi = create<Hmi>(() => ({
 const set = useHmi.setState;
 const get = useHmi.getState;
 
-/** The system state, or null while telemetry is not arriving and the state is unknown. */
-export const useSystemState = () => useHmi((s) => (s.link === 'live' ? (s.head?.state ?? null) : null));
+/**
+ * The live system state, for controls. Null while it is unknown and during
+ * replay, so every motion control is locked in both cases.
+ */
+export const useSystemState = () =>
+  useHmi((s) => (s.link === 'live' && !s.replay ? (s.head?.state ?? null) : null));
+
+/** What displays show: the replayed session if one is open, else the live system. */
+export const useShownHead = () =>
+  useHmi((s) => (s.replay ? s.replayHead : s.link === 'live' ? s.head : null));
+export const useReplaying = () => useHmi((s) => s.replay !== null);
 
 export function select(id: number): void {
   const n = get().config?.paddle_count ?? 1;
@@ -91,6 +107,7 @@ export async function refreshStatus(): Promise<void> {
 }
 
 export async function refreshDrive(): Promise<void> {
+  if (get().replay) return; // drive states are not recorded
   const id = get().selected;
   try {
     const drive = await api.paddle(id);
@@ -121,6 +138,34 @@ export async function command(title: string, call: () => Promise<unknown>): Prom
     set({ busy: null });
     void refreshStatus();
   }
+}
+
+/** Replay controls never wait for a motion command, but report a refusal the same way. */
+export async function replayCommand(title: string, call: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await call();
+    return true;
+  } catch (error) {
+    fail(title, error);
+    return false;
+  }
+}
+
+let wanted: number | null = null;
+let seeking: Promise<void> | null = null;
+
+/** Go to a time. While one seek is under way only the newest position is kept. */
+export function seekTo(position_s: number): Promise<void> {
+  wanted = position_s;
+  seeking ??= (async () => {
+    while (wanted !== null) {
+      const target = wanted;
+      wanted = null;
+      if (!(await replayCommand('Seek', () => api.seek(target)))) wanted = null;
+    }
+    seeking = null;
+  })();
+  return seeking;
 }
 
 /** Never waits for, and is never blocked by, another command. */

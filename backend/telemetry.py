@@ -14,12 +14,15 @@ from numpy.typing import NDArray
 MAGIC = 0x31575457
 VERSION = 1
 MSG_TELEMETRY = 1
+MSG_REPLAY = 2  # the next frame of a recorded session
+MSG_REPLAY_RESET = 3  # recorded frames that replace everything replayed before
 FIELD_MASK = 0x001F
 
 FLAG_SYNCHRONISED = 1 << 0
 FLAG_AWA_ACTIVE = 1 << 1
 FLAG_SAFETY_CLOSED = 1 << 2
 FLAG_SIMULATED = 1 << 3
+FLAG_RECORDING = 1 << 6
 
 HEADER = np.dtype(
     [
@@ -106,13 +109,18 @@ def message(kind: str, data: dict[str, Any], message_id: str | None = None) -> s
 
 
 class Client:
-    """Outgoing queue of one WebSocket: every JSON message, but only the newest frame."""
+    """Outgoing queue of one WebSocket: every JSON message, but only the newest live frame.
+
+    Replayed frames have their own queue, so they never hide the live state.
+    """
 
     MAX_MESSAGES = 1000  # a client this far behind is disconnected
+    MAX_REPLAY = 1200  # replayed frames kept for a slow client, oldest dropped first
 
     def __init__(self) -> None:
         self.messages: deque[str] = deque()
         self.frame: bytes | None = None
+        self.replay: deque[bytes] = deque(maxlen=self.MAX_REPLAY)
         self.overrun = False
         self._wake = asyncio.Event()
 
@@ -129,6 +137,16 @@ class Client:
         self.frame = frame
         self._wake.set()
 
+    def put_replay(self, frame: bytes) -> None:
+        self.replay.append(frame)
+        self._wake.set()
+
+    def reset_replay(self, frames: bytes | None) -> None:
+        """Forget unsent replay frames; ``frames`` is the new starting point."""
+        self.replay.clear()
+        if frames:
+            self.put_replay(frames)
+
     async def get(self) -> str | bytes | None:
         """The next message or frame; None once the client has fallen too far behind."""
         while True:
@@ -139,6 +157,8 @@ class Client:
             if self.frame is not None:
                 frame, self.frame = self.frame, None
                 return frame
+            if self.replay:
+                return self.replay.popleft()
             self._wake.clear()
             await self._wake.wait()
 
@@ -160,6 +180,14 @@ class Hub:
     def publish_frame(self, frame: bytes) -> None:
         for client in self.clients:
             client.put_frame(frame)
+
+    def publish_replay(self, frame: bytes) -> None:
+        for client in self.clients:
+            client.put_replay(frame)
+
+    def reset_replay(self, frames: bytes | None) -> None:
+        for client in self.clients:
+            client.reset_replay(frames)
 
     def publish_event(self, kind: str, data: dict[str, Any]) -> None:
         text = message(kind, data)

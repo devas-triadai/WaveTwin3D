@@ -762,8 +762,10 @@ def test_live_mode_runs_and_stops_through_the_supervisor(basin, plc, trajectory)
 
 
 @pytest.fixture(scope="module")
-def server():
-    with TestClient(create_app(), base_url="http://127.0.0.1:8080") as client:
+def server(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("server")
+    app = create_app(database=folder / "test.sqlite3", recordings=folder / "recordings")
+    with TestClient(app, base_url="http://127.0.0.1:8080") as client:
         yield client
 
 
@@ -942,11 +944,16 @@ def live_config_path(tmp_path):
     return path
 
 
-def test_mode_toggle_with_a_commissioned_config(live_config_path, plc):
+def test_mode_toggle_with_a_commissioned_config(live_config_path, plc, tmp_path):
     def driver(basin, config) -> MotionDriver:
         return TwinCatAdsDriver(basin, config, connect=lambda *a: plc)
 
-    app = create_app(live_config_path, live_driver=driver)
+    app = create_app(
+        live_config_path,
+        live_driver=driver,
+        database=tmp_path / "test.sqlite3",
+        recordings=tmp_path / "recordings",
+    )
     with TestClient(app, base_url="http://127.0.0.1:8080") as client:
         api = Api(client)
         api.ok("awa", enabled=True)

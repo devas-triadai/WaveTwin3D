@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { DEG, degrees, signed } from '../format';
 import type { BasinConfig } from '../protocol/api';
 import { faultNames } from '../protocol/frame';
-import { select, useHmi } from '../state/store';
+import { select, useHmi, useReplaying, useShownHead } from '../state/store';
 import { telemetry } from '../state/telemetry';
 import { useCanvas } from './useCanvas';
 
@@ -26,7 +26,7 @@ function rowsOf(config: BasinConfig | null): number[][] {
 export function HeatmapPanel() {
   const config = useHmi((s) => s.config);
   const selected = useHmi((s) => s.selected);
-  const live = useHmi((s) => s.link === 'live');
+  const live = useShownHead() !== null;
   const rows = useMemo(() => rowsOf(config), [config]);
   const columns = Math.max(1, ...rows.map((r) => r.length));
   const [hover, setHover] = useState<number | null>(null);
@@ -110,7 +110,8 @@ export function HeatmapPanel() {
 function Inspector() {
   const selected = useHmi((s) => s.selected);
   const drive = useHmi((s) => s.drive);
-  const live = useHmi((s) => s.link === 'live');
+  const live = useShownHead() !== null;
+  const replaying = useReplaying();
   const count = useHmi((s) => s.config?.paddle_count ?? 1);
   const paddle = useHmi((s) => s.config?.paddles[s.selected - 1]);
   const [, tick] = useState(0);
@@ -153,7 +154,7 @@ function Inspector() {
           data-testid="cia402"
           className={`font-semibold ${drive?.drive_state.startsWith('FAULT') ? 'text-red-300' : drive?.drive_state === 'OPERATION_ENABLED' ? 'text-green-300' : 'text-slate-100'}`}
         >
-          {live && drive ? drive.drive_state.replaceAll('_', ' ') : '–'}
+          {replaying ? 'Not recorded' : live && drive ? drive.drive_state.replaceAll('_', ' ') : '–'}
         </div>
       </div>
       {flags !== 0 && (

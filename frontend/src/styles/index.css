@@ -28,6 +28,7 @@
   .panel-title h2 { @apply truncate text-[13px] font-semibold uppercase text-slate-100; }
   .chip { @apply rounded border border-line bg-well px-2 py-0.5 text-xs text-slate-300 hover:border-cyan-500 aria-pressed:border-cyan-500 aria-pressed:text-cyan-300; }
   .overlay { @apply pointer-events-none absolute rounded border border-line bg-ground/80 px-3 py-2 text-xs; }
+  .replay-tag { @apply rounded bg-violet-700 px-1.5 text-[11px] font-semibold uppercase text-white; }
   .alarm { @apply absolute inset-x-0 bottom-3 mx-auto flex w-max max-w-[92%] flex-wrap items-baseline gap-x-3 rounded border-2 px-4 py-2 text-[13px]; }
   .field { @apply h-7 w-full min-w-0 rounded border border-line bg-well px-2 text-slate-100 disabled:text-slate-400; font-variant-numeric: tabular-nums; }
   .btn { @apply flex h-9 items-center justify-center rounded border px-2 text-[13px] font-semibold uppercase transition-colors disabled:border-line disabled:bg-raised disabled:text-slate-500; }
@@ -35,5 +36,6 @@
   .btn-soft { @apply border-amber-500 bg-amber-800 text-amber-50 enabled:hover:bg-amber-700; }
   .btn-plain { @apply border-slate-500 bg-slate-700 text-slate-50 enabled:hover:bg-slate-600; }
   .btn-cyan { @apply border-cyan-500 bg-cyan-900 text-cyan-50 enabled:hover:bg-cyan-800; }
+  .btn-sm { @apply h-7 px-2.5 text-xs; }
   .btn-stop { @apply h-12 border-2 border-red-300 bg-red-600 text-base text-white enabled:hover:bg-red-500 enabled:active:bg-red-700; }
 }

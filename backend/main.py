@@ -20,8 +20,9 @@ from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
+from functools import partial
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 from uuid import uuid4
 
 import anyio
@@ -40,9 +41,11 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from physics import Basin, LimitViolation, PaddleTrajectory, SeaState, WaveSynthesizer, load_basin
 from physics.basin import DEFAULT_CONFIG_PATH
-from pydantic import BaseModel, ConfigDict, Field
+from schemas import Body, SeaStateModel
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from storage import Database, StorageError
+from storage_api import Storage, live_calibration, ok, open_storage, router, shadow_calibration
 from supervisor import CommandError, Mode, Supervisor
 from telemetry import Client, Hub, message
 
@@ -51,11 +54,13 @@ log = logging.getLogger(__name__)
 VERSION = "0.1.0"
 HOST, PORT = "127.0.0.1", 8080
 SUBPROTOCOL = "wavetwin.v1"
-FRONTEND_DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+_ROOT = Path(__file__).resolve().parents[1]
+FRONTEND_DIST = _ROOT / "frontend" / "dist"
+DATABASE = _ROOT / "data" / "wavetwin.sqlite3"
+RECORDINGS = _ROOT / "recordings"
 
 # Trajectories are large (about 250 MB for 600 s and 256 paddles), so keep few.
 _KEPT_PREFLIGHTS = 2
-_MAX_DURATION_S = 1200.0
 _HTTP_STATUS = {
     "INVALID_MESSAGE": 422,
     "INVALID_STATE": 409,
@@ -64,6 +69,12 @@ _HTTP_STATUS = {
     "SAFETY_OPEN": 409,
     "HARDWARE_UNAVAILABLE": 503,
     "INTERNAL": 500,
+    "REPLAY_ACTIVE": 409,
+    "NOT_FOUND": 404,
+    "ALREADY_EXISTS": 409,
+    "UNREADABLE": 422,
+    "DISK_FULL": 507,
+    "STORAGE_ERROR": 500,
 }
 _LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 _CSP = (
@@ -77,52 +88,28 @@ DriverFactory = Callable[[Basin, dict[str, Any]], MotionDriver]
 # --- Requests --------------------------------------------------------------
 
 
-class _Body(BaseModel):
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-
-
-class ModeModel(_Body):
-    hs_m: float = Field(gt=0, le=20)
-    tp_s: float = Field(ge=0.2, le=60)
-    shape: float = Field(gt=0, le=50)
-
-
-class SeaStateModel(_Body):
-    spectrum: Literal["regular", "jonswap", "pierson_moskowitz", "ochi_hubble"]
-    duration_s: float = Field(gt=0, le=_MAX_DURATION_S)
-    hs_m: float | None = Field(default=None, gt=0, le=20)
-    tp_s: float | None = Field(default=None, ge=0.2, le=60)
-    direction_deg: float = Field(default=0.0, ge=-360, le=360)
-    gamma: float = Field(default=3.3, ge=1, le=20)
-    spreading_s: float | None = Field(default=None, gt=0, le=1000)
-    correction: Literal["none", "schaffer_2nd_order"] = "none"
-    seed: int = Field(default=0, ge=0, lt=2**63)
-    swell: ModeModel | None = None
-    wind_sea: ModeModel | None = None
-
-
-class ApplyModel(_Body):
+class ApplyModel(Body):
     preflight_id: str
 
 
-class RampModel(_Body):
+class RampModel(Body):
     ramp_s: float | None = None
 
 
-class ModeSetModel(_Body):
+class ModeSetModel(Body):
     mode: Mode
 
 
-class AwaModel(_Body):
+class AwaModel(Body):
     enabled: bool
 
 
-class InjectModel(_Body):
+class InjectModel(Body):
     paddle_id: int
     kind: FaultKind = FaultKind.DRIVE_FAULT
 
 
-class ClearModel(_Body):
+class ClearModel(Body):
     paddle_id: int | None = None
 
 
@@ -237,10 +224,6 @@ def _error(
     return JSONResponse(body, status_code=status or _HTTP_STATUS[code])
 
 
-def _ok(result: dict[str, Any]) -> dict[str, Any]:
-    return {"ok": True, "result": result}
-
-
 # --- Application -----------------------------------------------------------
 
 
@@ -273,6 +256,8 @@ def create_app(
     config_path: str | Path = DEFAULT_CONFIG_PATH,
     live_driver: DriverFactory = TwinCatAdsDriver,
     frontend: Path = FRONTEND_DIST,
+    database: Path = DATABASE,
+    recordings: Path = RECORDINGS,
 ) -> FastAPI:
     basin = load_basin(config_path)
     config = json.loads(Path(config_path).read_text(encoding="utf-8"))
@@ -282,19 +267,36 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         _disable_power_throttling()
         loop = asyncio.get_running_loop()
+        storage: Storage | None = None
+
+        def on_frame(frame: bytes) -> None:
+            if storage is not None:
+                storage.library.put_frame(frame)
+            _post(loop, hub.publish_frame, frame)
+
+        def on_event(kind: str, data: dict[str, Any]) -> None:
+            if storage is not None:
+                storage.library.put_event(kind, data)
+            _post(loop, hub.publish_event, kind, data)
+
+        store = Database(database)
         supervisor = Supervisor(
-            basin,
-            config,
-            on_frame=lambda frame: _post(loop, hub.publish_frame, frame),
-            on_event=lambda kind, data: _post(loop, hub.publish_event, kind, data),
+            basin, config, on_frame, on_event, calibration=shadow_calibration(store, basin)
+        )
+        storage = open_storage(
+            basin, config, supervisor, store, recordings, hub, partial(_post, loop)
         )
         app.state.supervisor = supervisor
+        app.state.storage = storage
         app.state.sea_states = SeaStates(WaveSynthesizer(basin), supervisor)
         supervisor.start()
         try:
             yield
         finally:
+            await storage.player.close()
             await asyncio.to_thread(supervisor.shutdown)
+            await asyncio.to_thread(storage.library.close)
+            store.close()
 
     # The interactive docs pages load scripts from a CDN, so they are off.
     app = FastAPI(
@@ -307,7 +309,7 @@ def create_app(
         return app.state.supervisor  # type: ignore[no-any-return]
 
     async def run(command: Callable[[], Any]) -> dict[str, Any]:
-        return _ok(await _run(supervisor(), command))
+        return ok(await _run(supervisor(), command))
 
     @app.get("/api/v1/status")
     async def status() -> dict[str, Any]:
@@ -321,11 +323,11 @@ def create_app(
     async def preflight(body: SeaStateModel) -> dict[str, Any]:
         """An over-limit sea state is a normal answer: ``accepted`` is false and
         ``rejection`` holds the reason and ``safe_scale_factor``."""
-        return _ok(await app.state.sea_states.preflight(body))
+        return ok(await app.state.sea_states.preflight(body))
 
     @app.post("/api/v1/sea-state/apply")
     async def apply(body: ApplyModel) -> dict[str, Any]:
-        return _ok(await app.state.sea_states.apply(body.preflight_id))
+        return ok(await app.state.sea_states.apply(body.preflight_id))
 
     @app.post("/api/v1/mode")
     async def set_mode(body: ModeSetModel) -> dict[str, Any]:
@@ -337,6 +339,8 @@ def create_app(
             return await run(control.status)
         factory = live_driver if body.mode == "live" else VirtualDriver
         driver = factory(basin, config)
+        tables = live_calibration if body.mode == "live" else shadow_calibration
+        driver.calibrate(await asyncio.to_thread(tables, app.state.storage.database, basin))
         # Connecting can take seconds, so it runs outside both loops.
         await asyncio.to_thread(driver.connect)
         try:
@@ -381,7 +385,7 @@ def create_app(
     async def heartbeat() -> dict[str, Any]:
         """In live mode, waves ramp down if this stops arriving."""
         supervisor().heartbeat()
-        return _ok({})
+        return ok({})
 
     @app.post("/api/v1/faults/inject")
     async def inject(body: InjectModel) -> dict[str, Any]:
@@ -400,11 +404,20 @@ def create_app(
         try:
             # Registered first, so no event can fall between the snapshot and the stream.
             hello = await _run(supervisor(), supervisor().hello)
-            client.put_message(message("hello", {"server_version": VERSION, **hello}), first=True)
+            storage: Storage = app.state.storage
+            data = {
+                "server_version": VERSION,
+                **hello,
+                "recording": storage.library.recording,
+                "replay": storage.player.details(),
+            }
+            client.put_message(message("hello", data), first=True)
+            await storage.player.resend()
             await _serve(socket, client, supervisor())
         finally:
             hub.remove(client)
 
+    app.include_router(router(lambda: app.state.storage))
     if frontend.is_dir():
         app.mount("/", StaticFiles(directory=frontend, html=True), name="frontend")
     return app
@@ -468,6 +481,7 @@ def _add_error_handlers(app: FastAPI) -> None:
 
     handle(CommandError, lambda e: _error(e.code, str(e), e.details))
     handle(NotCommissionedError, lambda e: _error("NOT_COMMISSIONED", str(e)))
+    handle(StorageError, lambda e: _error(e.code, str(e)))
     handle(DriverError, lambda e: _error("HARDWARE_UNAVAILABLE", str(e)))
     handle(ValueError, lambda e: _error("INVALID_MESSAGE", str(e)))
     handle(
@@ -489,4 +503,5 @@ if __name__ == "__main__":
     import uvicorn
 
     logging.basicConfig(level=logging.INFO)
-    uvicorn.run(create_app(), host=HOST, port=PORT)
+    # Everything stays on this PC, so compressing it would only cost time.
+    uvicorn.run(create_app(), host=HOST, port=PORT, ws_per_message_deflate=False)

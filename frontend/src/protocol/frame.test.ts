@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAGIC, decodeFrame, faultNames } from './frame';
+import { MAGIC, decodeFrame, decodeMessage, faultNames } from './frame';
 
 /** Built byte by byte from the table in ARCHITECTURE.md section 5.1. */
 function frame(n: number): ArrayBuffer {
@@ -51,5 +51,33 @@ describe('decodeFrame', () => {
     expect(broken((v) => v.setUint16(12, 5, true))).toThrow('length');
     expect(broken((v) => v.setUint8(36, 99))).toThrow('state');
     expect(() => decodeFrame(new ArrayBuffer(10))).toThrow('short');
+  });
+});
+
+describe('decodeMessage', () => {
+  const typed = (kind: number, seq: number) => {
+    const buffer = frame(4);
+    new DataView(buffer).setUint8(5, kind);
+    new DataView(buffer).setUint32(8, seq, true);
+    return new Uint8Array(buffer);
+  };
+  const join = (...parts: Uint8Array[]) => {
+    const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    parts.reduce((at, p) => (all.set(p, at), at + p.length), 0);
+    return all.buffer;
+  };
+
+  it('splits a replay reset into its frames', () => {
+    const frames = decodeMessage(join(typed(3, 5), typed(3, 6), typed(3, 7)));
+    expect(frames.map((f) => [f.kind, f.seq])).toEqual([['reset', 5], ['reset', 6], ['reset', 7]]);
+    expect(frames[2]!.force[3]).toBe(3003);
+    expect(faultNames(frames[2]!.faults[1]!)).toEqual(['DRIVE_FAULT', 'FOLLOWING_ERROR']);
+  });
+
+  it('never mistakes a replayed frame for a live one', () => {
+    expect(decodeMessage(join(typed(1, 1)))[0]!.kind).toBe('live');
+    expect(decodeMessage(join(typed(2, 1)))[0]!.kind).toBe('replay');
+    expect(() => decodeMessage(join(typed(4, 1)))).toThrow('type');
+    expect(() => decodeMessage(join(typed(3, 1), new Uint8Array(8)))).toThrow('length');
   });
 });

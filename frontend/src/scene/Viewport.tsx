@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { degrees, signed } from '../format';
+import type { SeaState } from '../protocol/api';
 import { describeSea } from '../panels/seaForm';
-import { select, useHmi, useSystemState } from '../state/store';
+import { select, useHmi, useReplaying, useShownHead, useSystemState } from '../state/store';
 import { telemetry } from '../state/telemetry';
 import { BasinScene, CAMERAS } from './BasinScene';
 
@@ -17,12 +18,19 @@ export function Viewport() {
   const host = useRef<HTMLDivElement>(null);
   const scene = useRef<BasinScene | null>(null);
   const config = useHmi((s) => s.config);
-  const sea = useHmi((s) => s.status?.sea_state ?? null);
+  const replaying = useReplaying();
+  const sea = useHmi((s) =>
+    s.replay
+      ? (s.replay.events.filter(
+          (e) => e.type === 'sea_state' && e.time_s <= (s.replayHead?.timeS ?? 0) + 1e-6,
+        ).at(-1)?.data as { sea_state: SeaState | null } | undefined)?.sea_state ?? null
+      : (s.status?.sea_state ?? null),
+  );
   const seaKey = JSON.stringify(sea);
   const [grid, setGrid] = useState(true);
   const [failure, setFailure] = useState<string | null>(null);
   const fps = useHmi((s) => s.fps);
-  const rate = useHmi((s) => s.head?.rateHz ?? 0);
+  const rate = useShownHead()?.rateHz ?? 0;
 
   useEffect(() => {
     if (!config || !host.current) return;
@@ -30,7 +38,10 @@ export function Viewport() {
       scene.current = new BasinScene(
         host.current,
         config,
-        () => ({ frame: telemetry.frame, selected: useHmi.getState().selected }),
+        () => ({
+          frame: telemetry.frame, epoch: telemetry.epoch, past: telemetry.past,
+          selected: useHmi.getState().selected,
+        }),
         (value) => useHmi.setState({ fps: value }),
         (index) => select(index + 1),
       );
@@ -51,7 +62,7 @@ export function Viewport() {
   return (
     <section className="panel relative min-h-0 flex-1">
       <header className="panel-title">
-        <h2>3D Digital Twin · Live Basin</h2>
+        <h2>3D Digital Twin · {replaying ? 'Recorded Session' : 'Live Basin'}</h2>
         <div className="flex gap-1">
           {CAMERAS.map((name) => (
             <button key={name} className="chip" onClick={() => scene.current?.view(name)}>
@@ -71,10 +82,10 @@ export function Viewport() {
             {sea ? describeSea(sea) : 'none'}
           </div>
           <VesselReadout scene={scene} />
-          <div className="text-slate-400">Paddles: live actual angles. Water: visual estimate.</div>
+          <div className="text-slate-400">Paddles: {replaying ? 'recorded' : 'live'} actual angles. Water: visual estimate.</div>
         </div>
         <div className="overlay right-3 top-3 num" data-testid="viewport-rates">
-          FPS {fps.toFixed(0)} <span className="text-slate-500">|</span> Telemetry {rate.toFixed(0)} Hz
+          FPS {fps.toFixed(0)} <span className="text-slate-500">|</span> {replaying ? 'Recorded at' : 'Telemetry'} {rate.toFixed(0)} Hz
         </div>
         <Alarm />
         {failure && (

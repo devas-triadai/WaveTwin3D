@@ -69,6 +69,11 @@ export class Vessel {
     add(new THREE.BoxGeometry(0.42, 0.045, 1.5), dark, -2.75, 0);
   }
 
+  reset(): void {
+    this.motion.fill(0);
+    this.rate.fill(0);
+  }
+
   update(frame: Frame, water: Water, period: number, dt: number): void {
     if (frame.vesselSource !== 0) {
       for (let i = 0; i < 6; i++) this.motion[i] = frame.vessel[i]!;

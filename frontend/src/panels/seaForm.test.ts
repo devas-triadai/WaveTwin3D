@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_FORM, toSeaState, withHeightsOf } from './seaForm';
+import { DEFAULT_FORM, fromSeaState, toSeaState, withHeightsOf } from './seaForm';
 
 describe('sea state form', () => {
   it('sends only the fields each spectrum accepts', () => {
@@ -11,6 +11,14 @@ describe('sea state form', () => {
     });
     expect(toSeaState({ ...DEFAULT_FORM, hs: '' }).hs_m).toBeNull();
   });
+
+  it.each(['regular', 'jonswap', 'pierson_moskowitz', 'ochi_hubble'] as const)(
+    'a loaded %s preset gives back the same sea state', (spectrum) => {
+      const other = { ...DEFAULT_FORM, spectrum, hs: '0.11', tp: '1.9', seed: '7', spreading: '', duration: '90' };
+      const sea = toSeaState(other);
+      expect(toSeaState(fromSeaState(sea, DEFAULT_FORM))).toEqual(sea);
+    },
+  );
 
   it('never rounds a safe height up', () => {
     const sea = { ...toSeaState(DEFAULT_FORM), hs_m: 0.38698 };

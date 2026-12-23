@@ -1,6 +1,6 @@
 # WaveTwin 3D architecture
 
-Status: scaffold stage, contracts version 1.0. No control logic exists yet.
+Status: complete in shadow mode against the simulator. The TwinCAT program and all hardware tests are open: see [docs/HARDWARE_HANDOFF.md](docs/HARDWARE_HANDOFF.md).
 
 WaveTwin 3D controls an N-paddle bottom-hinged flap wavemaker over EtherCAT and shows the basin as a live 3D digital twin. It runs with no internet connection. N comes from configuration; 184 and 256 are the expected sizes.
 
@@ -90,9 +90,12 @@ Normal path: `INIT` → `IDLE` → `ARMED` → `RAMP_UP` → `RUNNING` → `RAMP
 ```text
 WaveTwin3D/
 ├── ARCHITECTURE.md
+├── data/, recordings/             presets, calibration and sessions, made at run time (not in git)
 ├── backend/
 │   ├── requirements.txt          runtime packages, exact versions
 │   ├── requirements-dev.txt      test and lint tools
+│   ├── main.py, supervisor.py    server and control loop
+│   ├── storage/, storage_api.py  SQLite, HDF5 sessions, replay (section 5.5)
 │   ├── vendor/wheels/            offline Python packages (not in git)
 │   ├── rt_core/twincat/          TwinCAT 3 project: the 1 kHz loop
 │   └── wavetwin/
@@ -665,7 +668,7 @@ Little-endian. A 96-byte header is followed by five arrays of N 4-byte values. E
 |---|---|---|---|
 | 0 | u32 | `magic` | `0x31575457`, the bytes `WTW1` |
 | 4 | u8 | `version` | 1 |
-| 5 | u8 | `msg_type` | 1 = telemetry |
+| 5 | u8 | `msg_type` | 1 = live telemetry, 2 = replayed frame, 3 = replay reset (section 5.5) |
 | 6 | u16 | `header_bytes` | 96 |
 | 8 | u32 | `seq` | Rises by 1 per frame; gaps mean dropped frames |
 | 12 | u16 | `paddle_count` | N |
@@ -779,7 +782,9 @@ Sea state example:
 
 `spectrum` is `regular` or `jonswap`; for `regular`, `hs_m` is the wave height. `correction` is `none` or `schaffer_2nd_order`. Direction is measured from the main wall's normal, positive toward +x. The preflight reply returns `preflight_id`, `accepted`, the peak angle, velocity, acceleration and neighbor differential, the paddle that reached each peak, and `max_scale`, the largest wave height factor that would pass.
 
-Error codes: `INVALID_MESSAGE`, `INVALID_STATE`, `NO_LEASE`, `LIMIT_EXCEEDED`, `NOT_COMMISSIONED`, `SAFETY_OPEN`, `HARDWARE_UNAVAILABLE`, `INTERNAL`.
+The server also sends `sea_state` when a sea state is loaded, `recording` when recording starts or stops, and `replay` when the replay state changes. `hello` holds `recording` and `replay` too.
+
+Error codes: `REPLAY_ACTIVE`, `NOT_FOUND`, `ALREADY_EXISTS`, `UNREADABLE`, `DISK_FULL`, `STORAGE_ERROR`, `INVALID_MESSAGE`, `INVALID_STATE`, `NO_LEASE`, `LIMIT_EXCEEDED`, `NOT_COMMISSIONED`, `SAFETY_OPEN`, `HARDWARE_UNAVAILABLE`, `INTERNAL`.
 
 ### 5.4 HTTP API
 
@@ -800,6 +805,28 @@ Error codes: `INVALID_MESSAGE`, `INVALID_STATE`, `NO_LEASE`, `LIMIT_EXCEEDED`, `
 | `faults/inject`, `faults/clear` | `paddle_id`, `kind` | Virtual driver only |
 
 The server also sends a `segments` event when a segment's status changes: `segment`, `axes`, `operational`, `synchronised` for each.
+
+### 5.5 Storage, recording and replay
+
+| Path | Body | Notes |
+|---|---|---|
+| `GET presets`, `GET presets/{id}`, `DELETE presets/{id}` | | Loading a preset only returns it; it still needs a preflight |
+| `POST presets` | `name`, `sea_state`, `notes`, `overwrite` | An existing name is refused without `overwrite` |
+| `GET calibration`, `GET calibration/{paddle_id}` | | Tables in use; the history of one paddle |
+| `PUT calibration/{paddle_id}` | `angle_deg`, `position_counts`, `notes`, `verified_by` | Used from the next mode change. Live mode needs all tables verified, and one for every paddle or for none |
+| `DELETE calibration/{paddle_id}` | | Back to the config's scaling. The history stays |
+| `GET sessions` | | Also indexes files copied into the recordings folder |
+| `POST recording/start`, `recording/stop`, `GET recording` | `name`, `notes` | |
+| `POST replay/start` | `session_id`, `position_s` | Opens paused |
+| `POST replay/play`, `replay/pause`, `replay/speed` | `speed`, 0.1 to 8 | |
+| `POST replay/seek` | `position_s` or `step` | `step` moves by frames |
+| `POST replay/stop`, `GET replay` | | |
+
+**Storage.** SQLite (`data/wavetwin.sqlite3`) holds presets, calibration and the session index. Each session is one HDF5 file in `recordings/`, with one variable per field of the telemetry frame, plus the basin config. The control thread only puts frames in a queue. Another thread compresses them and writes one block per second, so a crash loses about a second at most.
+
+**Replay.** A replayed frame has the recorded bytes, except `msg_type`. Session time is `(seq - first seq) / telemetry_rate_hz`. Playback sends every frame in order. Each seek sends one binary message of type 3: up to 11 s of frames ending at the new position, which replace everything replayed before.
+
+**Lock.** Replay starts only with the drives off (`IDLE`, `SAFE_STOP` or `FAULT`) and no recording in progress. Until it stops, the supervisor refuses arm, start, reset, mode, AWA, sea state and fault commands with `REPLAY_ACTIVE`. `quick-stop` always works. Live frames keep arriving, and the HMI keeps showing the live state.
 
 ## 6. EtherCAT CiA 402 interface contract
 

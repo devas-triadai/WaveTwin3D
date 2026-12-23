@@ -17,7 +17,7 @@ import math
 import queue
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import Future
 from dataclasses import asdict, dataclass, replace
 from functools import partial
@@ -40,6 +40,7 @@ from numpy.typing import NDArray
 from physics import Basin, ConfigError, PaddleTrajectory
 from telemetry import (
     FLAG_AWA_ACTIVE,
+    FLAG_RECORDING,
     FLAG_SAFETY_CLOSED,
     FLAG_SIMULATED,
     FLAG_SYNCHRONISED,
@@ -113,6 +114,7 @@ class Supervisor:
         config: dict[str, Any],
         on_frame: Callable[[bytes], None] = lambda frame: None,
         on_event: Callable[[str, dict[str, Any]], None] = lambda kind, data: None,
+        calibration: Mapping[int, dict[str, Any]] | None = None,
     ) -> None:
         control = config["control"]
         if control["trajectory_min_lead_ms"] < 3000.0 / control["trajectory_knot_rate_hz"]:
@@ -147,6 +149,8 @@ class Supervisor:
         self._stopping = threading.Event()
         self._submit_lock = threading.Lock()
         self._crashed = False
+        self.recording = False  # only shown in telemetry; any thread may set it
+        self._replaying = False
 
         self._seen_state: tuple[Any, ...] = ()
         self._seen_flags = self._no_faults
@@ -154,7 +158,9 @@ class Supervisor:
         self._output = self.kernel.step(None)
         self._feedback: DriverFeedback
         self._exchange_in: int
-        self._install(VirtualDriver(basin, config))
+        driver = VirtualDriver(basin, config)
+        driver.calibrate(calibration or {})
+        self._install(driver)
         self._publish_changes()
 
     # --- Threading ---------------------------------------------------------
@@ -372,6 +378,7 @@ class Supervisor:
 
     def arm(self) -> Future[Any]:
         """Enable the drives. ARMED once all of them hold position."""
+        self._require_no_replay("arm")
         self._require_idle("arm")
         offset = np.abs(self._feedback.angle) > _ALIGN_TOLERANCE
         if np.any(offset):
@@ -391,6 +398,7 @@ class Supervisor:
 
     def start_motion(self, ramp_s: float | None = None) -> dict[str, Any]:
         """Begin the applied sea state from its first moment, with a soft start."""
+        self._require_no_replay("start")
         if self.kernel.state is SystemState.ARMED:
             if self._interpolator is None:
                 raise CommandError("INVALID_STATE", "start refused: no sea state is applied")
@@ -417,6 +425,7 @@ class Supervisor:
 
     def reset(self) -> Future[Any]:
         """Clear a latched stop. Ends in IDLE with every drive off, so nothing can move."""
+        self._require_no_replay("reset")
         if self.kernel.state is not SystemState.FAULT:
             raise CommandError("INVALID_STATE", f"reset is not allowed in {self.kernel.state.name}")
         self._require_nothing_pending("reset")
@@ -429,6 +438,7 @@ class Supervisor:
         self._heartbeat_at = time.monotonic()
 
     def set_awa(self, enabled: bool) -> dict[str, Any]:
+        self._require_no_replay("awa")
         if self.kernel.state not in (SystemState.IDLE, SystemState.ARMED):
             raise CommandError(
                 "INVALID_STATE", f"awa is not allowed to change in {self.kernel.state.name}"
@@ -447,6 +457,7 @@ class Supervisor:
         self._check_duration(float(trajectory.time[-1]), self.kernel.settings.ramp_up_s)
 
     def apply_sea_state(self, trajectory: PaddleTrajectory) -> dict[str, Any]:
+        self._require_no_replay("sea state")
         if self.kernel.state not in (SystemState.IDLE, SystemState.ARMED):
             raise CommandError(
                 "INVALID_STATE", f"a sea state cannot be applied in {self.kernel.state.name}"
@@ -454,6 +465,7 @@ class Supervisor:
         self.check_sea_state(trajectory)
         self._interpolator = KnotInterpolator(trajectory)
         self._wave_ticks = 0
+        self._on_event("sea_state", {"sea_state": asdict(trajectory.sea_state)})
         return self.status()
 
     def _check_duration(self, duration_s: float, ramp_up_s: float) -> None:
@@ -464,6 +476,7 @@ class Supervisor:
             )
 
     def check_mode_change(self) -> None:
+        self._require_no_replay("mode change")
         self._require_idle("mode change")
 
     def set_driver(self, mode: Mode, driver: MotionDriver) -> dict[str, Any]:
@@ -477,11 +490,37 @@ class Supervisor:
         old.close()
         return self.status()
 
+    def begin_replay(self) -> dict[str, Any]:
+        """Lock every command that leads to motion while a recording is on screen.
+
+        Refused unless the drives are off, so an operator never watches a
+        recording while the paddles move. ``quick_stop`` always stays available.
+        """
+        if self._replaying:
+            return self.status()
+        self._require_nothing_pending("replay")
+        if self.kernel.state not in (SystemState.IDLE, SystemState.FAULT):
+            raise CommandError(
+                "INVALID_STATE", f"replay is not allowed in {self.kernel.state.name}: disarm first"
+            )
+        self._replaying = True
+        return self.status()
+
+    def end_replay(self) -> dict[str, Any]:
+        self._replaying = False
+        return self.status()
+
+    def _require_no_replay(self, command: str) -> None:
+        if self._replaying:
+            raise CommandError("REPLAY_ACTIVE", f"{command} is locked while a session is replayed")
+
     def inject_fault(self, paddle_id: int, kind: FaultKind) -> dict[str, Any]:
+        self._require_no_replay("fault injection")
         self._virtual().inject_fault(paddle_id, kind)
         return {"injected": self._injected()}
 
     def clear_faults(self, paddle_id: int | None) -> dict[str, Any]:
+        self._require_no_replay("clearing faults")
         cleared = self._virtual().clear_faults(paddle_id)
         return {"cleared": cleared, "injected": self._injected()}
 
@@ -569,6 +608,8 @@ class Supervisor:
                 "runaway_detected": self.awa.runaway_detected,
             },
             "drives_enabled": feedback.drives_enabled,
+            "calibrated_paddles": len(self.driver.calibrated),
+            "replay_lock": self._replaying,
             "segments": self.segments(),
             "faults": [
                 {
@@ -644,6 +685,7 @@ class Supervisor:
             | FLAG_AWA_ACTIVE * self.awa.enabled
             | FLAG_SAFETY_CLOSED * feedback.raw.safety_chain_closed
             | FLAG_SIMULATED * self.driver.simulated
+            | FLAG_RECORDING * self.recording
         )
         frame = self._encoder.encode(
             {

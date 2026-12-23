@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import IntFlag
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 from control import FaultFlag
@@ -113,6 +114,63 @@ class Kinematics:
 
     def rate_to_angle(self, angle: Array, counts: NDArray[Any]) -> Array:
         return np.asarray(counts / self._slope_at(angle))
+
+
+class AngleScaling(Protocol):
+    """Conversion between flap angles (rad) and drive counts, for all paddles at once."""
+
+    def to_counts(self, angle: Array) -> NDArray[np.int32]: ...
+    def to_angle(self, counts: NDArray[Any]) -> Array: ...
+    def rate_to_counts(self, angle: Array, rate: Array) -> NDArray[np.int32]: ...
+    def rate_to_angle(self, angle: Array, counts: NDArray[Any]) -> Array: ...
+
+
+class PaddleKinematics:
+    """A different ``Kinematics`` for each paddle, evaluated together.
+
+    Rod-driven flaps are not linear, and no two linkages are quite the same.
+    Past the ends of a table the angle is held, as ``Kinematics`` does.
+    """
+
+    def __init__(self, paddles: list[Kinematics]) -> None:
+        size = max(len(k._angle) for k in paddles)
+        shape = (len(paddles), size)
+        # Unused breakpoints lie at infinity, so no angle ever reaches them.
+        self._angle, self._angle_counts = np.full(shape, np.inf), np.zeros(shape)
+        self._counts, self._counts_angle = np.full(shape, np.inf), np.zeros(shape)
+        self._slope = np.zeros((len(paddles), size - 1))
+        self._last = np.array([len(k._angle) - 2 for k in paddles])
+        self._rows = np.arange(len(paddles))
+        for i, k in enumerate(paddles):
+            n = len(k._angle)
+            order = slice(None) if k._counts[-1] > k._counts[0] else slice(None, None, -1)
+            self._angle[i, :n], self._angle_counts[i, :n] = k._angle, k._counts
+            self._counts[i, :n], self._counts_angle[i, :n] = k._counts[order], k._angle[order]
+            self._slope[i, : n - 1] = k._slope
+
+    def _segment(self, breakpoints: Array, x: Array) -> NDArray[np.int64]:
+        index = np.count_nonzero(breakpoints <= x[:, None], axis=1) - 1
+        return np.asarray(np.clip(index, 0, self._last))
+
+    def _interpolate(self, xs: Array, ys: Array, x: Array) -> Array:
+        i, rows = self._segment(xs, x), self._rows
+        x0, y0 = xs[rows, i], ys[rows, i]
+        part = np.clip((x - x0) / (xs[rows, i + 1] - x0), 0.0, 1.0)
+        return np.asarray(y0 + part * (ys[rows, i + 1] - y0))
+
+    def to_counts(self, angle: Array) -> NDArray[np.int32]:
+        counts = self._interpolate(self._angle, self._angle_counts, angle)
+        return np.asarray(np.rint(counts), dtype=np.int32)
+
+    def to_angle(self, counts: NDArray[Any]) -> Array:
+        return self._interpolate(self._counts, self._counts_angle, counts.astype(float))
+
+    def rate_to_counts(self, angle: Array, rate: Array) -> NDArray[np.int32]:
+        slope = self._slope[self._rows, self._segment(self._angle, angle)]
+        return np.asarray(np.rint(rate * slope), dtype=np.int32)
+
+    def rate_to_angle(self, angle: Array, counts: NDArray[Any]) -> Array:
+        return np.asarray(counts / self._slope[self._rows, self._segment(self._angle, angle)])
 
 
 @dataclass(frozen=True, eq=False)
@@ -229,7 +287,10 @@ class MotionDriver(ABC):
         self.config = config
         self.exchange_period_s = exchange_period_s
         self.axes = AxisMap.from_config(config)
-        self.kinematics = Kinematics(ethercat["kinematics"], float(basin.max_angle.max()))
+        self.kinematics: AngleScaling = Kinematics(
+            ethercat["kinematics"], float(basin.max_angle.max())
+        )
+        self.calibrated: frozenset[int] = frozenset()  # paddle ids with their own table
         self._max_torque_percent = float(ethercat["max_torque_percent"])
         self.axes_in_segment = np.bincount(self.axes.segment, minlength=self.axes.segment_count)
 
@@ -244,6 +305,26 @@ class MotionDriver(ABC):
         self._actual: Array = np.zeros(count)
         self._offset: Array = np.zeros(count)
         self._saturated_s: Array = np.zeros(count)
+
+    def calibrate(self, tables: Mapping[int, dict[str, Any]]) -> None:
+        """Use a measured table, in config form, for each paddle id in ``tables``.
+
+        The other paddles keep the scaling of the config. Only before the first
+        exchange: a change of scaling moves every position that the drive reports.
+        """
+        if self._sequence:
+            raise DriverError("calibration can only change before the driver is in use")
+        if not tables:
+            return
+        shared = self.config["ethercat"]["kinematics"]
+        limit = self.basin.max_angle
+        self.kinematics = PaddleKinematics(
+            [
+                Kinematics(tables.get(int(i), shared), float(limit[i - 1]))
+                for i in self.basin.paddle_id
+            ]
+        )
+        self.calibrated = frozenset(tables)
 
     # For drivers
 

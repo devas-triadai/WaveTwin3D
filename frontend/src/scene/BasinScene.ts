@@ -1,4 +1,4 @@
-// The 3D basin. Paddles are posed from the newest frame's `actual_angle` only.
+// The 3D basin. Paddles are posed from the shown frame's `actual_angle` only.
 // Basin (x, y, z-up) maps to three.js as (x, z, -y); see ARCHITECTURE.md 4.1.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -7,6 +7,13 @@ import type { BasinConfig, SeaState } from '../protocol/api';
 import type { Frame } from '../protocol/frame';
 import { Vessel } from './vessel';
 import { Water, peakPeriod } from './water';
+
+export interface SceneData {
+  frame: Frame | null;
+  selected: number;
+  epoch: number;
+  past: Frame[];
+}
 
 export const CAMERAS = ['Basin', 'Paddles', 'Vessel', 'Top'] as const;
 export type CameraName = (typeof CAMERAS)[number];
@@ -100,6 +107,7 @@ export class BasinScene {
   private readonly length: number;
   private lastFrame: Frame | null = null;
   private lastSelected = -1;
+  private epoch = 0;
   private period = 2.5;
   private frames = 0;
   private fpsSince = performance.now();
@@ -113,7 +121,7 @@ export class BasinScene {
   constructor(
     private readonly host: HTMLElement,
     config: BasinConfig,
-    private readonly source: () => { frame: Frame | null; selected: number },
+    private readonly source: () => SceneData,
     private readonly onFps: (fps: number) => void,
     onPick: (paddleIndex: number) => void,
   ) {
@@ -361,11 +369,36 @@ export class BasinScene {
     position.needsUpdate = normal.needsUpdate = color.needsUpdate = true;
   }
 
+  /**
+   * After a jump in time, rebuild the water and vessel from the frames before
+   * it. The same place in a session then always gives the same picture.
+   */
+  private restart(past: Frame[]): void {
+    this.water.reset();
+    this.vessel.reset();
+    this.lastFrame = null;
+    for (const frame of past.slice(0, -1)) {
+      if (frame.paddleCount !== this.paddles.length) return;
+      const dt = this.step(frame);
+      this.water.update(frame.actual, dt);
+      this.vessel.update(frame, this.water, this.period, dt);
+      this.lastFrame = frame;
+    }
+  }
+
+  private step(frame: Frame): number {
+    const gap = this.lastFrame ? frame.timeS - this.lastFrame.timeS : 0;
+    return Math.min(Math.max(gap, 0), MAX_FRAME_GAP_S);
+  }
+
   private render(): void {
-    const { frame, selected } = this.source();
+    const { frame, selected, epoch, past } = this.source();
+    if (epoch !== this.epoch && frame) {
+      this.epoch = epoch;
+      this.restart(past);
+    }
     if (frame && frame !== this.lastFrame && frame.paddleCount === this.paddles.length) {
-      const gap = this.lastFrame ? frame.timeS - this.lastFrame.timeS : 0;
-      const dt = Math.min(Math.max(gap, 0), MAX_FRAME_GAP_S);
+      const dt = this.step(frame);
       this.pose(frame.actual);
       this.paint(frame.faults, selected);
       this.water.update(frame.actual, dt);

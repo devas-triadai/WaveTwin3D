@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { SystemFlag } from '../protocol/frame';
-import { useHmi } from '../state/store';
+import { useHmi, useShownHead } from '../state/store';
 
 const Item = ({ label, children }: { label: string; children: ReactNode }) => (
   <div className="flex items-center gap-1.5 whitespace-nowrap">
@@ -15,26 +15,27 @@ const STATE_COLOR: Record<string, string> = {
 };
 
 export function StatusBar() {
-  const { link, head, segments, fps } = useHmi();
-  const live = link === 'live' && head !== null;
+  const { link, segments, fps, replay } = useHmi();
+  const head = useShownHead();
+  const live = head !== null;
   const has = (flag: number) => live && !!(head.flags & flag);
   const cycle = useHmi((s) => s.config?.control.ethercat_cycle_us);
   const layout = segments.length ? `${segments.length}×${Math.max(...segments.map((s) => s.axes))}` : '';
   return (
     <header className="panel flex-row! flex-wrap items-center gap-x-6 gap-y-1 px-3 py-2">
       <h1 className="text-sm font-semibold">WaveTwin 3D</h1>
-      <Item label="Status">
+      <Item label={replay ? 'Recorded status' : 'Status'}>
         <strong data-testid="state" className={live ? (STATE_COLOR[head.state] ?? 'text-slate-100') : 'text-amber-300'}>
           {live ? head.state : link.toUpperCase()}
         </strong>
       </Item>
-      <Item label="Mode">
-        <strong data-testid="mode" className={head?.mode === 'live' ? 'rounded bg-red-700 px-1.5 text-white' : 'text-cyan-300'}>
+      <Item label={replay ? 'Recorded mode' : 'Mode'}>
+        <strong data-testid="mode" className={head?.mode === 'live' && !replay ? 'rounded bg-red-700 px-1.5 text-white' : 'text-cyan-300'}>
           {!live ? '–' : head.mode === 'live' ? 'LIVE' : 'SHADOW'}
         </strong>
         {has(SystemFlag.SIMULATED) && <span className="text-amber-300">(simulated values)</span>}
       </Item>
-      <Item label={`EtherCAT ${layout} at ${cycle ? 1000 / cycle : '–'} kHz`}>
+      {!replay && <Item label={`EtherCAT ${layout} at ${cycle ? 1000 / cycle : '–'} kHz`}>
         <ul className="flex gap-1" data-testid="segments">
           {segments.map((s) => {
             const good = live && s.synchronised && s.operational === s.axes;
@@ -50,7 +51,7 @@ export function StatusBar() {
             );
           })}
         </ul>
-      </Item>
+      </Item>}
       <Item label="AWA">
         <span className={has(SystemFlag.AWA_ACTIVE) ? 'text-cyan-300' : ''}>{!live ? '–' : has(SystemFlag.AWA_ACTIVE) ? 'ON' : 'OFF'}</span>
       </Item>
@@ -64,13 +65,14 @@ export function StatusBar() {
 }
 
 export function StatusFooter() {
-  const { link, head, config } = useHmi();
-  const live = link === 'live' && head !== null;
+  const { link, config } = useHmi();
+  const head = useShownHead();
+  const live = head !== null;
   const value = (text: string) => <span className="num text-slate-200">{live ? text : '–'}</span>;
   return (
     <footer className="flex shrink-0 flex-wrap gap-x-5 border-t border-line px-1 py-1.5 text-xs text-slate-400">
       <span>{config?.basin.name ?? 'No basin loaded'}</span>
-      <span>Backend {live ? <span className="text-green-400">CONNECTED</span> : <span className="text-amber-300">{link.toUpperCase()}</span>}</span>
+      <span>Backend {link === 'live' ? <span className="text-green-400">CONNECTED</span> : <span className="text-amber-300">{link.toUpperCase()}</span>}</span>
       <span>Telemetry {value(`${head?.rateHz.toFixed(1)} Hz`)}</span>
       <span>Frames lost {value(String(head?.dropped))}</span>
       <span>Sync jitter {value(`${head?.jitterUs.toFixed(1)} µs`)}</span>

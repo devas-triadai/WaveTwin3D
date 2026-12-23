@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { FAULT_KINDS, api, type FaultKind } from '../protocol/api';
 import { SystemFlag } from '../protocol/frame';
-import { command, select, useHmi, useSystemState } from '../state/store';
+import { command, select, useHmi, useReplaying, useSystemState } from '../state/store';
 
 /** AWA, operating mode and virtual faults. */
 export function SafetyPanel() {
@@ -10,6 +10,7 @@ export function SafetyPanel() {
   const awa = useHmi((s) => !!((s.head?.flags ?? 0) & SystemFlag.AWA_ACTIVE));
   const simulated = useHmi((s) => !!((s.head?.flags ?? 0) & SystemFlag.SIMULATED));
   const runaway = useHmi((s) => s.status?.awa.runaway_detected ?? false);
+  const replaying = useReplaying();
   const busy = useHmi((s) => s.busy !== null);
   const [confirming, setConfirming] = useState(false);
   const live = mode === 'live';
@@ -40,21 +41,21 @@ export function SafetyPanel() {
         <div className="mb-1.5 font-semibold">Operating Mode</div>
         <div role="group" aria-label="Operating mode" className="grid grid-cols-2 overflow-hidden rounded border border-line">
           <button
-            aria-pressed={!live} disabled={!modeAllowed && live}
+            aria-pressed={!live} disabled={!modeAllowed && (live || replaying)}
             className="h-8 bg-well text-xs aria-pressed:bg-cyan-900 aria-pressed:font-semibold"
             onClick={() => { setConfirming(false); if (live) void command('Shadow Mode', () => api.mode('shadow')); }}
           >
             Shadow Mode
           </button>
           <button
-            aria-pressed={live} disabled={!modeAllowed && !live}
+            aria-pressed={live} disabled={!modeAllowed && (!live || replaying)}
             className="h-8 bg-well text-xs disabled:text-slate-500 aria-pressed:bg-red-800 aria-pressed:font-semibold"
             onClick={() => !live && setConfirming(true)}
           >
             Live Mode
           </button>
         </div>
-        {!modeAllowed && <p className="mt-1 text-[11px] text-slate-400">The mode can change only in IDLE.</p>}
+        {!modeAllowed && <p className="mt-1 text-[11px] text-slate-400">{replaying ? 'Locked during replay.' : 'The mode can change only in IDLE.'}</p>}
         {confirming && modeAllowed && (
           <div role="alertdialog" aria-label="Confirm Live Mode" className="mt-2 space-y-2 rounded border border-amber-500 bg-amber-950/50 p-2">
             <p>Live Mode connects to the real drives. Arm and Start will then move the paddles.</p>
@@ -73,7 +74,7 @@ export function SafetyPanel() {
 
       <details className="border-t border-line px-3 py-2.5">
         <summary className="cursor-pointer font-semibold">Virtual Fault Injection</summary>
-        {!live && simulated ? <Faults busy={busy} /> : <p className="mt-2 text-slate-400">Available in Shadow Mode only.</p>}
+        {!live && simulated ? <Faults busy={busy || replaying} /> : <p className="mt-2 text-slate-400">Available in Shadow Mode only.</p>}
       </details>
     </>
   );

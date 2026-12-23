@@ -3,7 +3,8 @@ import { DEG } from '../format';
 import type { LimitName, Peak, Preflight, Spectrum } from '../protocol/api';
 import { loadSeaState, runPreflight, useHmi, useSystemState } from '../state/store';
 import { Compass } from './Compass';
-import { DEFAULT_FORM, SPECTRA, toSeaState, withHeightsOf, type ModeForm, type SeaForm } from './seaForm';
+import { Presets } from './Presets';
+import { DEFAULT_FORM, SPECTRA, fromSeaState, toSeaState, withHeightsOf, type ModeForm, type SeaForm } from './seaForm';
 
 const LIMITS: Record<LimitName, { name: string; unit: string }> = {
   angle: { name: 'Flap angle', unit: '°' },
@@ -64,6 +65,7 @@ export function SeaStatePanel() {
     <section aria-label="Sea state configuration">
       <header className="panel-title"><h2>Sea State Configuration</h2></header>
       <div className="space-y-1.5 p-3">
+        <Presets sea={toSeaState(form)} onLoad={(sea) => setForm((f) => fromSeaState(sea, f))} />
         <div role="group" aria-label="Wave spectrum" className="mb-2.5 grid grid-cols-4 overflow-hidden rounded border border-line">
           {(Object.keys(SPECTRA) as Spectrum[]).map((s) => (
             <button
