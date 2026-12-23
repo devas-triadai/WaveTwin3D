@@ -1,0 +1,460 @@
+"""HTTP and WebSocket server for WaveTwin 3D.
+
+    python backend/main.py                                    from the repository root
+    uvicorn --app-dir backend --factory main:create_app       the same, through uvicorn
+
+Bound to 127.0.0.1:8080. Commands are HTTP POSTs under ``/api/v1`` and
+telemetry is on ``/ws/v1``; see ARCHITECTURE.md section 5. There is no control
+lease yet: every local client may send every command.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections import OrderedDict
+from collections.abc import AsyncIterator, Callable
+from concurrent.futures import Future
+from contextlib import asynccontextmanager
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+from uuid import uuid4
+
+import anyio
+from drivers import (
+    DriverError,
+    FaultKind,
+    MotionDriver,
+    NotCommissionedError,
+    TwinCatAdsDriver,
+    VirtualDriver,
+    require_commissioned,
+)
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from physics import Basin, LimitViolation, PaddleTrajectory, SeaState, WaveSynthesizer, load_basin
+from physics.basin import DEFAULT_CONFIG_PATH
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from supervisor import CommandError, Mode, Supervisor
+from telemetry import Client, Hub, message
+
+log = logging.getLogger(__name__)
+
+VERSION = "0.1.0"
+HOST, PORT = "127.0.0.1", 8080
+SUBPROTOCOL = "wavetwin.v1"
+FRONTEND_DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+
+# Trajectories are large (about 250 MB for 600 s and 256 paddles), so keep few.
+_KEPT_PREFLIGHTS = 2
+_MAX_DURATION_S = 1200.0
+_HTTP_STATUS = {
+    "INVALID_MESSAGE": 422,
+    "INVALID_STATE": 409,
+    "LIMIT_EXCEEDED": 422,
+    "NOT_COMMISSIONED": 403,
+    "SAFETY_OPEN": 409,
+    "HARDWARE_UNAVAILABLE": 503,
+    "INTERNAL": 500,
+}
+_LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+_CSP = (
+    "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; worker-src 'self' blob:"
+)
+
+DriverFactory = Callable[[Basin, dict[str, Any]], MotionDriver]
+
+
+# --- Requests --------------------------------------------------------------
+
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class ModeModel(_Body):
+    hs_m: float = Field(gt=0, le=20)
+    tp_s: float = Field(ge=0.2, le=60)
+    shape: float = Field(gt=0, le=50)
+
+
+class SeaStateModel(_Body):
+    spectrum: Literal["regular", "jonswap", "pierson_moskowitz", "ochi_hubble"]
+    duration_s: float = Field(gt=0, le=_MAX_DURATION_S)
+    hs_m: float | None = Field(default=None, gt=0, le=20)
+    tp_s: float | None = Field(default=None, ge=0.2, le=60)
+    direction_deg: float = Field(default=0.0, ge=-360, le=360)
+    gamma: float = Field(default=3.3, ge=1, le=20)
+    spreading_s: float | None = Field(default=None, gt=0, le=1000)
+    correction: Literal["none", "schaffer_2nd_order"] = "none"
+    seed: int = Field(default=0, ge=0, lt=2**63)
+    swell: ModeModel | None = None
+    wind_sea: ModeModel | None = None
+
+
+class ApplyModel(_Body):
+    preflight_id: str
+
+
+class RampModel(_Body):
+    ramp_s: float | None = None
+
+
+class ModeSetModel(_Body):
+    mode: Mode
+
+
+class AwaModel(_Body):
+    enabled: bool
+
+
+class InjectModel(_Body):
+    paddle_id: int
+    kind: FaultKind = FaultKind.DRIVE_FAULT
+
+
+class ClearModel(_Body):
+    paddle_id: int | None = None
+
+
+# --- Sea states ------------------------------------------------------------
+
+
+@dataclass
+class SeaStates:
+    """Runs preflights one at a time, off the event loop, and keeps the last few."""
+
+    synthesizer: WaveSynthesizer
+    supervisor: Supervisor
+    _results: OrderedDict[str, PaddleTrajectory | LimitViolation] = field(
+        default_factory=OrderedDict
+    )
+    _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    async def preflight(self, body: SeaStateModel) -> dict[str, Any]:
+        """Synthesise the whole record and check every limit. Moves nothing."""
+        try:
+            sea = SeaState.from_dict(body.model_dump())
+            async with self._lock:
+                result = await asyncio.to_thread(self.synthesizer.synthesize, sea)
+        except (ValueError, NotImplementedError) as error:
+            raise CommandError("INVALID_MESSAGE", str(error)) from error
+        preflight_id = uuid4().hex
+        self._results[preflight_id] = result
+        while len(self._results) > _KEPT_PREFLIGHTS:
+            self._results.popitem(last=False)
+        answer = {
+            "preflight_id": preflight_id,
+            "accepted": result.accepted,
+            "max_scale": result.report.max_scale,
+            "peaks": result.report.to_dict()["peaks"],
+        }
+        if isinstance(result, LimitViolation):
+            answer["rejection"] = _rejection(result)
+        return answer
+
+    async def apply(self, preflight_id: str) -> dict[str, Any]:
+        result = self._results.get(preflight_id)
+        if result is None:
+            raise CommandError("INVALID_MESSAGE", "unknown or expired preflight_id")
+        if isinstance(result, LimitViolation):
+            raise CommandError("LIMIT_EXCEEDED", result.message, _rejection(result))
+        return await _run(self.supervisor, lambda: self.supervisor.apply_sea_state(result))
+
+
+def _rejection(violation: LimitViolation) -> dict[str, Any]:
+    """Why the sea state was refused, and the wave height factor that would pass."""
+    body = SeaStateModel(**asdict(violation.suggested_sea_state()))
+    return {
+        "code": violation.code,
+        "message": violation.message,
+        "violated": list(violation.report.violated),
+        "safe_scale_factor": violation.suggested_scale,
+        "suggested_sea_state": body.model_dump(),
+    }
+
+
+async def _run(supervisor: Supervisor, command: Callable[[], Any]) -> dict[str, Any]:
+    future: Future[Any] = supervisor.submit(command)
+    result: dict[str, Any] = await asyncio.wrap_future(future)
+    return result
+
+
+# --- Request guard ---------------------------------------------------------
+
+
+class LocalOnly:
+    """Accepts only requests addressed to this PC and made by its own pages.
+
+    Without this, any web site open in a browser on the control PC could send
+    commands to 127.0.0.1.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        host, origin = headers.get("host", ""), headers.get("origin")
+        name = host if host.endswith("]") else host.rsplit(":", 1)[0]
+        allowed = name in _LOCAL_HOSTS and origin in (None, f"http://{host}")
+        if scope["type"] == "websocket":
+            if allowed:
+                await self.app(scope, receive, send)
+            else:
+                await receive()
+                await send({"type": "websocket.close", "code": 1008})
+            return
+        if not allowed:
+            refusal = _error("INVALID_MESSAGE", "request from another origin", status=403)
+            await refusal(scope, receive, send)
+            return
+
+        async def send_with_policy(event: Message) -> None:
+            if event["type"] == "http.response.start":
+                MutableHeaders(scope=event)["Content-Security-Policy"] = _CSP
+            await send(event)
+
+        await self.app(scope, receive, send_with_policy)
+
+
+def _error(
+    code: str, text: str, details: dict[str, Any] | None = None, status: int | None = None
+) -> JSONResponse:
+    body = {"ok": False, "error": {"code": code, "message": text, "details": details or {}}}
+    return JSONResponse(body, status_code=status or _HTTP_STATUS[code])
+
+
+def _ok(result: dict[str, Any]) -> dict[str, Any]:
+    return {"ok": True, "result": result}
+
+
+# --- Application -----------------------------------------------------------
+
+
+def create_app(
+    config_path: str | Path = DEFAULT_CONFIG_PATH,
+    live_driver: DriverFactory = TwinCatAdsDriver,
+    frontend: Path = FRONTEND_DIST,
+) -> FastAPI:
+    basin = load_basin(config_path)
+    config = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    hub = Hub()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        loop = asyncio.get_running_loop()
+        supervisor = Supervisor(
+            basin,
+            config,
+            on_frame=lambda frame: _post(loop, hub.publish_frame, frame),
+            on_event=lambda kind, data: _post(loop, hub.publish_event, kind, data),
+        )
+        app.state.supervisor = supervisor
+        app.state.sea_states = SeaStates(WaveSynthesizer(basin), supervisor)
+        supervisor.start()
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(supervisor.shutdown)
+
+    # The interactive docs pages load scripts from a CDN, so they are off.
+    app = FastAPI(
+        title="WaveTwin 3D", version=VERSION, lifespan=lifespan, docs_url=None, redoc_url=None
+    )
+    app.add_middleware(LocalOnly)
+    _add_error_handlers(app)
+
+    def supervisor() -> Supervisor:
+        return app.state.supervisor  # type: ignore[no-any-return]
+
+    async def run(command: Callable[[], Any]) -> dict[str, Any]:
+        return _ok(await _run(supervisor(), command))
+
+    @app.get("/api/v1/status")
+    async def status() -> dict[str, Any]:
+        return await run(supervisor().status)
+
+    @app.post("/api/v1/sea-state/preflight")
+    async def preflight(body: SeaStateModel) -> dict[str, Any]:
+        """An over-limit sea state is a normal answer: ``accepted`` is false and
+        ``rejection`` holds the reason and ``safe_scale_factor``."""
+        return _ok(await app.state.sea_states.preflight(body))
+
+    @app.post("/api/v1/sea-state/apply")
+    async def apply(body: ApplyModel) -> dict[str, Any]:
+        return _ok(await app.state.sea_states.apply(body.preflight_id))
+
+    @app.post("/api/v1/mode")
+    async def set_mode(body: ModeSetModel) -> dict[str, Any]:
+        control = supervisor()
+        if body.mode == "live":
+            require_commissioned(config)
+        await _run(control, control.check_mode_change)
+        if body.mode == control.mode:
+            return await run(control.status)
+        factory = live_driver if body.mode == "live" else VirtualDriver
+        driver = factory(basin, config)
+        # Connecting can take seconds, so it runs outside both loops.
+        await asyncio.to_thread(driver.connect)
+        try:
+            return await run(lambda: control.set_driver(body.mode, driver))
+        except BaseException:
+            await asyncio.to_thread(driver.close)
+            raise
+
+    @app.post("/api/v1/awa")
+    async def set_awa(body: AwaModel) -> dict[str, Any]:
+        return await run(lambda: supervisor().set_awa(body.enabled))
+
+    @app.post("/api/v1/motion/arm")
+    async def arm() -> dict[str, Any]:
+        return await run(supervisor().arm)
+
+    @app.post("/api/v1/motion/disarm")
+    async def disarm() -> dict[str, Any]:
+        return await run(supervisor().disarm)
+
+    @app.post("/api/v1/motion/start")
+    async def start(body: RampModel | None = None) -> dict[str, Any]:
+        ramp = body.ramp_s if body else None
+        return await run(lambda: supervisor().start_motion(ramp))
+
+    @app.post("/api/v1/motion/soft-stop")
+    async def soft_stop(body: RampModel | None = None) -> dict[str, Any]:
+        ramp = body.ramp_s if body else None
+        return await run(lambda: supervisor().soft_stop(ramp))
+
+    @app.post("/api/v1/motion/quick-stop")
+    async def quick_stop() -> dict[str, Any]:
+        """Not an emergency stop: see ARCHITECTURE.md section 7."""
+        return await run(supervisor().quick_stop)
+
+    @app.post("/api/v1/motion/reset")
+    async def reset() -> dict[str, Any]:
+        """Ends in IDLE with the drives off. Arm and start are separate commands."""
+        return await run(supervisor().reset)
+
+    @app.post("/api/v1/heartbeat")
+    async def heartbeat() -> dict[str, Any]:
+        """In live mode, waves ramp down if this stops arriving."""
+        supervisor().heartbeat()
+        return _ok({})
+
+    @app.post("/api/v1/faults/inject")
+    async def inject(body: InjectModel) -> dict[str, Any]:
+        return await run(lambda: supervisor().inject_fault(body.paddle_id, body.kind))
+
+    @app.post("/api/v1/faults/clear")
+    async def clear(body: ClearModel | None = None) -> dict[str, Any]:
+        paddle_id = body.paddle_id if body else None
+        return await run(lambda: supervisor().clear_faults(paddle_id))
+
+    @app.websocket("/ws/v1")
+    async def telemetry(socket: WebSocket) -> None:
+        offered = socket.scope.get("subprotocols", [])
+        await socket.accept(subprotocol=SUBPROTOCOL if SUBPROTOCOL in offered else None)
+        client = hub.add()
+        try:
+            # Registered first, so no event can fall between the snapshot and the stream.
+            hello = await _run(supervisor(), supervisor().hello)
+            client.put_message(message("hello", {"server_version": VERSION, **hello}), first=True)
+            await _serve(socket, client, supervisor())
+        finally:
+            hub.remove(client)
+
+    if frontend.is_dir():
+        app.mount("/", StaticFiles(directory=frontend, html=True), name="frontend")
+    return app
+
+
+def _post(loop: asyncio.AbstractEventLoop, call: Callable[..., None], *args: Any) -> None:
+    try:
+        loop.call_soon_threadsafe(call, *args)
+    except RuntimeError:
+        log.debug("the event loop has closed")
+
+
+async def _serve(socket: WebSocket, client: Client, supervisor: Supervisor) -> None:
+    """Send the stream and answer messages until either side ends."""
+    async with anyio.create_task_group() as tasks:
+
+        async def send() -> None:
+            try:
+                while (item := await client.get()) is not None:
+                    if isinstance(item, bytes):
+                        await socket.send_bytes(item)
+                    else:
+                        await socket.send_text(item)
+                await socket.close(code=1013)
+            except (WebSocketDisconnect, RuntimeError):
+                log.debug("a telemetry client left while being sent to")
+            tasks.cancel_scope.cancel()
+
+        tasks.start_soon(send)
+        while (event := await socket.receive())["type"] != "websocket.disconnect":
+            client.put_message(_answer(event.get("text"), supervisor))
+        tasks.cancel_scope.cancel()
+
+
+def _answer(text: str | None, supervisor: Supervisor) -> str:
+    """Only ``heartbeat`` works here so far; other commands use HTTP."""
+    message_id = None
+    try:
+        data = json.loads(text or "")
+        if isinstance(data.get("id"), str):
+            message_id = data["id"]
+        if data.get("v") == 1 and data.get("type") == "heartbeat":
+            supervisor.heartbeat()
+            return message("reply", {"ok": True, "result": {}}, message_id)
+    except (ValueError, AttributeError):
+        pass
+    error = {
+        "code": "INVALID_MESSAGE",
+        "message": "only heartbeat is accepted here; send commands to /api/v1",
+        "details": {},
+    }
+    return message("reply", {"ok": False, "error": error}, message_id)
+
+
+def _add_error_handlers(app: FastAPI) -> None:
+    def handle(kind: type[Exception], make: Callable[[Any], JSONResponse]) -> None:
+        async def handler(request: Request, error: Any) -> JSONResponse:
+            return make(error)
+
+        app.add_exception_handler(kind, handler)
+
+    handle(CommandError, lambda e: _error(e.code, str(e), e.details))
+    handle(NotCommissionedError, lambda e: _error("NOT_COMMISSIONED", str(e)))
+    handle(DriverError, lambda e: _error("HARDWARE_UNAVAILABLE", str(e)))
+    handle(ValueError, lambda e: _error("INVALID_MESSAGE", str(e)))
+    handle(
+        RequestValidationError,
+        lambda e: _error(
+            "INVALID_MESSAGE",
+            "the request body is not valid",
+            {
+                "errors": [
+                    {"field": ".".join(map(str, i["loc"][1:])), "message": i["msg"]}
+                    for i in e.errors()
+                ]
+            },
+        ),
+    )
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    logging.basicConfig(level=logging.INFO)
+    uvicorn.run(create_app(), host=HOST, port=PORT)

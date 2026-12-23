@@ -781,6 +781,25 @@ Sea state example:
 
 Error codes: `INVALID_MESSAGE`, `INVALID_STATE`, `NO_LEASE`, `LIMIT_EXCEEDED`, `NOT_COMMISSIONED`, `SAFETY_OPEN`, `HARDWARE_UNAVAILABLE`, `INTERNAL`.
 
+### 5.4 HTTP API
+
+`backend/main.py` takes commands as `POST /api/v1/...` with the error codes above. The control lease and the WebSocket commands of section 5.3 are not built yet: the WebSocket accepts only `heartbeat`, and **every local client can send every command**.
+
+| Path | Body | Notes |
+|---|---|---|
+| `GET status` | | State, mode, segments, faults |
+| `sea-state/preflight` | Sea state | If over a limit: `accepted` is false, and `rejection` holds `safe_scale_factor` and `suggested_sea_state` |
+| `sea-state/apply` | `preflight_id` | |
+| `mode` | `mode` | `shadow` or `live` |
+| `awa` | `enabled` | Refused in live mode until AWA runs in the RT core |
+| `motion/arm`, `motion/disarm` | none | Arm is refused while a flap is more than 0.5° from vertical |
+| `motion/start`, `motion/soft-stop` | `ramp_s`, optional | |
+| `motion/quick-stop`, `motion/reset` | none | Reset ends in `IDLE` with the drives off |
+| `heartbeat` | none | Live mode ramps down without it |
+| `faults/inject`, `faults/clear` | `paddle_id`, `kind` | Virtual driver only |
+
+The server also sends a `segments` event when a segment's status changes: `segment`, `axes`, `operational`, `synchronised` for each.
+
 ## 6. EtherCAT CiA 402 interface contract
 
 For the hardware engineer. Drives follow CiA 402 (IEC 61800-7-201) over CoE, in Cyclic Synchronous Position mode (CSP). Object support varies by vendor, so check every line against the selected drive's ESI file and manual.
