@@ -80,7 +80,9 @@ def basin_from_config(config: dict[str, Any], crc32: int = 0) -> Basin:
     defaults = config["paddle_defaults"]
 
     def values(name: str) -> Array:
-        return np.array([p.get(name, defaults[name]) for p in paddles], dtype=float)
+        return np.array(
+            [p.get("overrides", {}).get(name, defaults[name]) for p in paddles], dtype=float
+        )
 
     position = np.array([[p["x_m"], p["y_m"]] for p in paddles], dtype=float)
     normal = np.array([p["wall_normal"] for p in paddles], dtype=float)

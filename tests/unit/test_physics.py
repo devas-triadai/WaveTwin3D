@@ -350,7 +350,9 @@ class TestBasin:
         assert len(basin.neighbor_pairs) == 255
 
     def test_per_paddle_override_and_lower_neighbor_limit(self):
-        basin = basin_from_config(config_with(paddle={3: {"neighbor_differential_limit_deg": 1.0}}))
+        basin = basin_from_config(
+            config_with(paddle={3: {"overrides": {"neighbor_differential_limit_deg": 1.0}}})
+        )
         np.testing.assert_allclose(np.degrees(basin.max_neighbor_difference[1:5]), [3, 1, 1, 3])
 
     @pytest.mark.parametrize(
@@ -457,7 +459,7 @@ class TestPaddleMotion:
         assert result.accepted and result.angle.shape[1] == 184
 
     def test_each_paddle_uses_its_own_hinge(self):
-        result = synth_with(paddle={0: {"hinge_depth_m": 1.2}}).synthesize(
+        result = synth_with(paddle={0: {"overrides": {"hinge_depth_m": 1.2}}}).synthesize(
             SeaState("regular", 5, 0.05, 2.5)
         )
         w = 2 * math.pi / 2.5
@@ -550,7 +552,7 @@ class TestLimits:
         assert violation.report.violated == (name,)
 
     def test_one_weak_paddle_rejects_the_sea_state(self):
-        s = synth_with(paddle={41: {"max_angle_deg": 2.0}})
+        s = synth_with(paddle={41: {"overrides": {"max_angle_deg": 2.0}}})
         violation = s.synthesize(SeaState("regular", 5, 0.2, 2.5))
         self.assert_consistent(s, violation)
         assert violation.report.peaks["angle"].paddle_ids == (42,)
