@@ -1,3 +1,39 @@
 @import 'tailwindcss';
-@import '@fontsource/inter';
-@import '@fontsource/jetbrains-mono';
+@import '@fontsource/inter/latin-400.css';
+@import '@fontsource/inter/latin-600.css';
+@import '@fontsource/jetbrains-mono/latin-400.css';
+
+@theme {
+  --font-sans: 'Inter', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --color-ground: #0e141b;
+  --color-panel: #161f29;
+  --color-raised: #1e2935;
+  --color-well: #0f161e;
+  --color-line: #344252;
+}
+
+@layer base {
+  html, body, #root { height: 100%; }
+  body { @apply bg-ground font-sans text-[13px] text-slate-200 antialiased; color-scheme: dark; }
+  button { @apply cursor-pointer; }
+  button:disabled { @apply cursor-not-allowed; }
+  :focus-visible { outline: 2px solid var(--color-cyan-400); outline-offset: 1px; }
+}
+
+@layer components {
+  .num { font-variant-numeric: tabular-nums; }
+  .panel { @apply flex flex-col overflow-hidden rounded-md border border-line bg-panel; }
+  .panel-title { @apply flex shrink-0 items-center justify-between gap-2 border-b border-line bg-raised px-3 py-1.5; }
+  .panel-title h2 { @apply truncate text-[13px] font-semibold uppercase text-slate-100; }
+  .chip { @apply rounded border border-line bg-well px-2 py-0.5 text-xs text-slate-300 hover:border-cyan-500 aria-pressed:border-cyan-500 aria-pressed:text-cyan-300; }
+  .overlay { @apply pointer-events-none absolute rounded border border-line bg-ground/80 px-3 py-2 text-xs; }
+  .alarm { @apply absolute inset-x-0 bottom-3 mx-auto flex w-max max-w-[92%] flex-wrap items-baseline gap-x-3 rounded border-2 px-4 py-2 text-[13px]; }
+  .field { @apply h-7 w-full min-w-0 rounded border border-line bg-well px-2 text-slate-100 disabled:text-slate-400; font-variant-numeric: tabular-nums; }
+  .btn { @apply flex h-9 items-center justify-center rounded border px-2 text-[13px] font-semibold uppercase transition-colors disabled:border-line disabled:bg-raised disabled:text-slate-500; }
+  .btn-go { @apply border-green-500 bg-green-700 text-white enabled:hover:bg-green-600; }
+  .btn-soft { @apply border-amber-500 bg-amber-800 text-amber-50 enabled:hover:bg-amber-700; }
+  .btn-plain { @apply border-slate-500 bg-slate-700 text-slate-50 enabled:hover:bg-slate-600; }
+  .btn-cyan { @apply border-cyan-500 bg-cyan-900 text-cyan-50 enabled:hover:bg-cyan-800; }
+  .btn-stop { @apply h-12 border-2 border-red-300 bg-red-600 text-base text-white enabled:hover:bg-red-500 enabled:active:bg-red-700; }
+}

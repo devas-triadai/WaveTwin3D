@@ -583,6 +583,21 @@ class Supervisor:
             "loop": {"cycles": self._ticks, "dropped_s": self.dropped_s},
         }
 
+    def paddle(self, paddle_id: int) -> dict[str, Any]:
+        """Drive details of one paddle that the telemetry frame does not carry."""
+        if not 1 <= paddle_id <= self.basin.paddle_count:
+            raise ValueError(f"paddle_id must be 1 to {self.basin.paddle_count}, got {paddle_id}")
+        i, feedback = paddle_id - 1, self._feedback
+        flags = int(self._output.fault_flags[i] | feedback.fault_flags[i])
+        return {
+            "paddle_id": paddle_id,
+            **self.config["paddles"][i]["ethercat"],
+            "drive_state": DriveState(int(feedback.drive_state[i])).name,
+            "drive_error_code": int(feedback.error_code[i]),
+            "flags": flags,
+            "names": flag_names(flags),
+        }
+
     def hello(self) -> dict[str, Any]:
         status = self.status()
         return {

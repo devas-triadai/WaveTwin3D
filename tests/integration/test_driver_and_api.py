@@ -909,6 +909,23 @@ def test_api_fault_injection(api):
     api.refused("faults/inject", 422, "INVALID_MESSAGE", paddle_id=1, kind="gremlins")
 
 
+def test_api_reports_the_cia402_state_of_one_paddle(api):
+    def paddle(paddle_id):
+        return api.client.get(f"/api/v1/paddles/{paddle_id}")
+
+    drive = paddle(65).json()["result"]
+    assert (drive["segment"], drive["axis_index"]) == (2, 1)
+    assert drive["drive_state"] == "SWITCH_ON_DISABLED" and drive["names"] == []
+    api.ok("motion/arm")
+    assert paddle(65).json()["result"]["drive_state"] == "OPERATION_ENABLED"
+    api.ok("faults/inject", paddle_id=65)
+    api.wait("FAULT")
+    drive = paddle(65).json()["result"]
+    assert drive["drive_state"] == "FAULT" and "DRIVE_FAULT" in drive["names"]
+    assert drive["drive_error_code"] != 0
+    assert paddle(0).status_code == paddle(257).status_code == 422
+
+
 def test_live_mode_is_blocked_by_the_shipped_config(api):
     error = api.refused("mode", 403, "NOT_COMMISSIONED", mode="live")
     assert "limits_verified" in error["message"] and "kinematics_verified" in error["message"]

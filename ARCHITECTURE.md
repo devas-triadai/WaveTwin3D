@@ -788,6 +788,7 @@ Error codes: `INVALID_MESSAGE`, `INVALID_STATE`, `NO_LEASE`, `LIMIT_EXCEEDED`, `
 | Path | Body | Notes |
 |---|---|---|
 | `GET status` | | State, mode, segments, faults |
+| `GET paddles/{paddle_id}` | | One drive: `segment`, `axis_index`, CiA 402 `drive_state`, `drive_error_code`, `flags`, `names` |
 | `sea-state/preflight` | Sea state | If over a limit: `accepted` is false, and `rejection` holds `safe_scale_factor` and `suggested_sea_state` |
 | `sea-state/apply` | `preflight_id` | |
 | `mode` | `mode` | `shadow` or `live` |

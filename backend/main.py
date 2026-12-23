@@ -11,8 +11,10 @@ lease yet: every local client may send every command.
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import json
 import logging
+import sys
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Future
@@ -242,6 +244,31 @@ def _ok(result: dict[str, Any]) -> dict[str, Any]:
 # --- Application -----------------------------------------------------------
 
 
+class _PowerThrottling(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_ulong) for n in ("version", "control_mask", "state_mask")]
+
+
+def _disable_power_throttling() -> None:
+    """Keep Windows from slowing this process down when it has no visible window.
+
+    On hybrid CPUs such a process runs on efficiency cores at a low clock. That
+    halves the control loop's rate, and simulated time and telemetry with it.
+    """
+    if sys.platform != "win32":
+        return
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    execution_speed, process_power_throttling = 1, 4
+    setting = _PowerThrottling(1, execution_speed, 0)
+    if not kernel32.SetProcessInformation(
+        ctypes.c_void_p(kernel32.GetCurrentProcess()),
+        process_power_throttling,
+        ctypes.byref(setting),
+        ctypes.c_ulong(ctypes.sizeof(setting)),
+    ):
+        log.warning("power throttling stays on: error %d", ctypes.get_last_error())
+
+
 def create_app(
     config_path: str | Path = DEFAULT_CONFIG_PATH,
     live_driver: DriverFactory = TwinCatAdsDriver,
@@ -253,6 +280,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        _disable_power_throttling()
         loop = asyncio.get_running_loop()
         supervisor = Supervisor(
             basin,
@@ -284,6 +312,10 @@ def create_app(
     @app.get("/api/v1/status")
     async def status() -> dict[str, Any]:
         return await run(supervisor().status)
+
+    @app.get("/api/v1/paddles/{paddle_id}")
+    async def paddle(paddle_id: int) -> dict[str, Any]:
+        return await run(lambda: supervisor().paddle(paddle_id))
 
     @app.post("/api/v1/sea-state/preflight")
     async def preflight(body: SeaStateModel) -> dict[str, Any]:

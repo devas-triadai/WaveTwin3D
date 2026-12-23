@@ -1,0 +1,157 @@
+import { create } from 'zustand';
+import {
+  ApiError, api,
+  type BasinConfig, type PaddleDrive, type Preflight, type SeaState, type Segment, type Status,
+} from '../protocol/api';
+import type { Mode, SystemState } from '../protocol/frame';
+
+export type Link = 'connecting' | 'live' | 'stale' | 'lost';
+
+/** Low-rate copy of the frame header for React. The arrays stay in `telemetry`. */
+export interface Head {
+  state: SystemState;
+  mode: Mode;
+  flags: number;
+  envelope: number;
+  waveTimeS: number;
+  jitterUs: number;
+  execUs: number;
+  wkcErrors: number;
+  drivesOperational: number;
+  paddlesFaulted: number;
+  paddleCount: number;
+  rateHz: number;
+  dropped: number;
+}
+
+export interface Notice {
+  level: 'error' | 'info';
+  title: string;
+  text: string;
+}
+
+export interface PreflightRun {
+  sea: SeaState;
+  running: boolean;
+  result?: Preflight;
+  error?: string;
+}
+
+interface Hmi {
+  link: Link;
+  linkError: string | null;
+  config: BasinConfig | null;
+  head: Head | null;
+  segments: Segment[];
+  status: Status | null;
+  drive: PaddleDrive | null;
+  selected: number; // paddle id
+  fps: number;
+  busy: string | null;
+  notice: Notice | null;
+  preflight: PreflightRun | null;
+}
+
+export const useHmi = create<Hmi>(() => ({
+  link: 'connecting',
+  linkError: null,
+  config: null,
+  head: null,
+  segments: [],
+  status: null,
+  drive: null,
+  selected: 1,
+  fps: 0,
+  busy: null,
+  notice: null,
+  preflight: null,
+}));
+
+const set = useHmi.setState;
+const get = useHmi.getState;
+
+/** The system state, or null while telemetry is not arriving and the state is unknown. */
+export const useSystemState = () => useHmi((s) => (s.link === 'live' ? (s.head?.state ?? null) : null));
+
+export function select(id: number): void {
+  const n = get().config?.paddle_count ?? 1;
+  const selected = Math.min(Math.max(Math.round(id) || 1, 1), n);
+  if (selected === get().selected) return;
+  set({ selected, drive: null });
+  void refreshDrive();
+}
+
+export async function refreshStatus(): Promise<void> {
+  try {
+    const status = await api.status();
+    set({ status, segments: status.segments });
+  } catch {
+    // The link indicator already shows a lost backend.
+  }
+}
+
+export async function refreshDrive(): Promise<void> {
+  const id = get().selected;
+  try {
+    const drive = await api.paddle(id);
+    if (get().selected === id) set({ drive });
+  } catch {
+    if (get().selected === id) set({ drive: null });
+  }
+}
+
+const text = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+function fail(title: string, error: unknown): void {
+  const code = error instanceof ApiError ? ` (${error.code})` : '';
+  set({ notice: { level: 'error', title: `${title} refused${code}`, text: text(error) } });
+}
+
+/** Run one operator command; a refusal becomes a notice with the backend's own words. */
+export async function command(title: string, call: () => Promise<unknown>): Promise<boolean> {
+  if (get().busy) return false;
+  set({ busy: title, notice: null });
+  try {
+    await call();
+    return true;
+  } catch (error) {
+    fail(title, error);
+    return false;
+  } finally {
+    set({ busy: null });
+    void refreshStatus();
+  }
+}
+
+/** Never waits for, and is never blocked by, another command. */
+export async function quickStop(): Promise<void> {
+  try {
+    await api.quickStop();
+    set({ notice: null });
+  } catch (error) {
+    set({
+      notice: {
+        level: 'error',
+        title: 'QUICK STOP WAS NOT CONFIRMED',
+        text: `${text(error)} Use the hard-wired emergency stop.`,
+      },
+    });
+  }
+  void refreshStatus();
+}
+
+/** Check a sea state. Moves nothing and loads nothing. */
+export async function runPreflight(sea: SeaState): Promise<Preflight | null> {
+  if (get().preflight?.running) return null;
+  set({ preflight: { sea, running: true } });
+  try {
+    const result = await api.preflight(sea);
+    set({ preflight: { sea, running: false, result } });
+    return result;
+  } catch (error) {
+    set({ preflight: { sea, running: false, error: text(error) } });
+    return null;
+  }
+}
+
+export const loadSeaState = (id: string) => command('Load sea state', () => api.applySeaState(id));
