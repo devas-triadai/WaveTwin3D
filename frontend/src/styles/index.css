@@ -3,6 +3,9 @@
 @import '@fontsource/inter/latin-600.css';
 @import '@fontsource/jetbrains-mono/latin-400.css';
 
+/* Laptop screens, less the browser's own bars. */
+@custom-variant short (@media (max-height: 800px));
+
 @theme {
   --font-sans: 'Inter', system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, monospace;

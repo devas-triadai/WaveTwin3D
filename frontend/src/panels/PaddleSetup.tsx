@@ -45,7 +45,7 @@ export function PaddleSetup() {
         </div>
       )}
       <Selector config={config} tables={tables} first={first} last={last} onChoose={choose} />
-      <div className="flex shrink-0 items-start gap-2">
+      <div className="flex max-w-[1560px] shrink-0 items-start gap-2">
         <OverridesPanel key={`${first}-${last}`} config={config} first={first} last={last} locked={!!lock} />
         <CalibrationPanel key={`c${first}-${last}`} config={config} first={first} last={last} locked={!!lock} onSaved={() => setRevision((n) => n + 1)} />
       </div>
@@ -128,7 +128,7 @@ function Selector(p: {
                 aria-label={`Paddle ${q.id}${facts.length ? `, ${facts.join(', ')}` : ''}`}
                 title={`P${q.id} · segment ${q.ethercat.segment}, axis ${q.ethercat.axis_index}${facts.length ? ` · ${facts.join(' · ')}` : ''}`}
                 onClick={(e) => go(q.id, e.shiftKey)}
-                className={`num relative h-[22px] rounded-sm border text-[10px] ${
+                className={`num relative h-[22px] short:h-[18px] rounded-sm border text-[10px] ${
                   inside ? 'border-cyan-400 bg-cyan-900 text-white' : 'border-line bg-well text-slate-300 hover:border-cyan-600'
                 } ${on ? '' : 'line-through opacity-60'}`}
               >

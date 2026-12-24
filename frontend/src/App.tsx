@@ -14,7 +14,7 @@ const TABS = ['Basin', 'Paddle Setup'] as const;
 export function App() {
   const [tab, setTab] = useState<(typeof TABS)[number]>('Basin');
   return (
-    <div className="flex h-full min-h-[640px] min-w-[1100px] flex-col gap-2 p-2 pb-0">
+    <div className="flex h-full min-h-[560px] min-w-[1100px] flex-col gap-2 p-2 pb-0 short:gap-1.5">
       <StatusBar />
       <SessionBar />
       <div className="flex min-h-0 flex-1 gap-2">
@@ -41,7 +41,7 @@ export function App() {
           {tab === 'Basin' ? (
             <>
               <Viewport />
-              <div className="flex h-[290px] shrink-0 gap-2">
+              <div className="flex h-[clamp(222px,30vh,440px)] shrink-0 gap-2">
                 <HeatmapPanel />
                 <ScopePanel />
               </div>

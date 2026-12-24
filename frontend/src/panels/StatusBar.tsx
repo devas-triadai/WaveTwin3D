@@ -22,7 +22,7 @@ export function StatusBar() {
   const cycle = useHmi((s) => s.config?.control.ethercat_cycle_us);
   const layout = segments.length ? `${segments.length}×${Math.max(...segments.map((s) => s.axes))}` : '';
   return (
-    <header className="panel flex-row! flex-wrap items-center gap-x-6 gap-y-1 px-3 py-2">
+    <header className="panel flex-row! flex-wrap items-center gap-x-6 gap-y-1 px-3 py-2 max-[1500px]:gap-x-3.5 max-[1500px]:text-xs short:py-1.5">
       <h1 className="text-sm font-semibold">WaveTwin 3D</h1>
       <Item label={replay ? 'Recorded status' : 'Status'}>
         <strong data-testid="state" className={live ? (STATE_COLOR[head.state] ?? 'text-slate-100') : 'text-amber-300'}>

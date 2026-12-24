@@ -80,7 +80,7 @@ export function HeatmapPanel() {
         <h2>{config?.paddle_count ?? ''}-Channel Paddle Torque Heatmap</h2>
         <span className="num text-xs text-slate-300">{hover !== null ? `P${hover + 1}` : 'Click a cell to inspect'}</span>
       </header>
-      <div className="flex min-h-0 flex-1 gap-3 p-3">
+      <div className="flex min-h-0 flex-1 gap-3 p-3 short:p-2">
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           <canvas
             ref={canvas} data-testid="heatmap" tabIndex={0} role="slider" aria-label="Selected paddle"
@@ -131,7 +131,7 @@ function Inspector() {
     ['AWA force', f ? `${signed(f.force[i]!, 1)} N` : '–'],
   ];
   return (
-    <div className="flex w-[216px] shrink-0 flex-col gap-1 border-l border-line pl-3 text-xs" data-testid="inspector">
+    <div className="flex w-[216px] shrink-0 flex-col gap-1 overflow-y-auto short:gap-0 border-l border-line pl-3 text-xs" data-testid="inspector">
       <label className="mb-1 flex items-center justify-between text-[13px] font-semibold">
         Paddle
         <input

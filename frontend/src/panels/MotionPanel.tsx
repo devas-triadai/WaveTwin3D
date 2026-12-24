@@ -33,7 +33,7 @@ export function MotionPanel() {
           {replaying ? 'LOCKED · REPLAY' : `${state ?? 'UNKNOWN'} · ${(envelope * 100).toFixed(0)}%`}
         </span>
       </header>
-      <div className="space-y-2 p-3">
+      <div className="space-y-2 p-3 short:space-y-1.5 short:p-2 short:[&_.btn]:h-8 short:[&_.btn-stop]:h-11">
         <p className="text-xs text-slate-300" aria-live="polite">
           {replaying ? 'Locked while a recording is replayed. Quick Stop still acts on the live system.' : busy ? `${busy}…` : state ? HINTS[state] : 'No live state. Only Quick Stop is available.'}
           {needsSea && !busy && ' Load a sea state before Start.'}
