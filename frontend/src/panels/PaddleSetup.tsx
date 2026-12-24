@@ -197,7 +197,7 @@ function OverridesPanel({ config, first, last, locked }: Range & { config: Basin
             onChange={(e) => { setEnabled(e.target.checked); setNote(null); }}
           />
         </label>
-        <p className="text-[11px] text-slate-400">A disabled paddle stays vertical with its drive off. Its neighbours must stay within the neighbour limit of it, which can force lower waves.</p>
+        <p className="text-[11px] text-slate-400">A disabled paddle stays vertical with its drive off. Its neighbours must stay within the neighbour limit of it, which can force lower waves. A fault of its drive still stops the basin.</p>
         {LIMITS.map(([key, name, unit]) => {
           const shared = sharedOverride(paddles, key);
           return (

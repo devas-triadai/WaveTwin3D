@@ -653,7 +653,7 @@ The loader must also reject a config when any of these fail:
 8. `hal` = `twincat_ads` requires a non-null `ams_net_id`.
 9. At least one paddle is enabled.
 
-**Disabled paddles** (`overrides.enabled` = `false`). The drive is never enabled and the target stays at 0°. Preflight still applies the neighbor limit against that vertical flap, which can force lower waves. A drive fault, following error or torque limit of the disabled drive itself is only a `DRIVE_WARNING`. Bus and safety faults still stop the basin, and so does the flap if it tilts more than 1° while the other drives are on.
+**Disabled paddles** (`overrides.enabled` = `false`). The drive is never enabled and the target stays at 0°. Preflight still applies the neighbor limit against that vertical flap, which can force lower waves. Every fault of the disabled drive stops the basin as usual, so a paddle whose drive is in fault cannot be bypassed: repair it, or clear its fault, before the reset. The flap also stops the basin if it tilts more than 1° while the other drives are on.
 
 ### 4.4 Scaling to another N
 

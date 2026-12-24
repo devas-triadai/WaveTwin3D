@@ -287,18 +287,26 @@ def test_a_disabled_paddle_stays_down_while_the_others_run(api):
     assert np.delete(moved, 41).min() > 1e-3
 
 
-def test_disabling_a_broken_paddle_clears_the_way_but_not_the_stop(api):
+def test_disabling_a_broken_paddle_does_not_clear_its_fault(api):
     api.ok("faults/inject", paddle_id=42)
     api.wait("FAULT")
     api.refused("motion/reset", 409, "INVALID_STATE")
     api.put("basin/paddles/42/overrides", enabled=False)
     status = api.status()
-    assert status["state"] == "FAULT"  # still latched: only the operator resets
+    assert status["state"] == "FAULT"
     assert status["injected_faults"] == [{"paddle_id": 42, "kind": "drive_fault"}]
+    api.refused("motion/reset", 409, "INVALID_STATE")
+    api.ok("faults/clear", paddle_id=42)  # repaired
     assert api.ok("motion/reset")["state"] == "IDLE"
     assert api.ok("motion/arm")["drives_enabled"] == 255
-    api.ok("faults/inject", paddle_id=42, kind="sto")  # safety faults still count
-    api.wait("SAFE_STOP")
+
+
+@pytest.mark.parametrize(("kind", "state"), [("drive_fault", "FAULT"), ("sto", "SAFE_STOP")])
+def test_a_fault_of_a_disabled_paddle_stops_the_others(api, kind, state):
+    api.put("basin/paddles/42/overrides", enabled=False)
+    assert api.ok("motion/arm")["drives_enabled"] == 255
+    api.ok("faults/inject", paddle_id=42, kind=kind)
+    api.wait(state)
 
 
 def disabled_rig(paddle_id=42):

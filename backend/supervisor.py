@@ -504,8 +504,8 @@ class Supervisor:
     def check_setup(self) -> None:
         """Paddle limits and calibration may change only at rest, in shadow mode.
 
-        FAULT is allowed, because disabling a broken paddle may be the only way
-        to clear it. The kernel is in FAULT only once all paddles rest.
+        FAULT is allowed, because the kernel is in FAULT only once all paddles
+        rest. It does not clear the fault: a disabled paddle's faults count too.
         """
         self._require_no_replay("paddle setup")
         self._require_nothing_pending("paddle setup")

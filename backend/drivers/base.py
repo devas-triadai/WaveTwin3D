@@ -279,9 +279,9 @@ class DriverFeedback:
 class MotionDriver(ABC):
     """N servo axes behind one interface.
 
-    The drive of a disabled paddle is never enabled. Its own drive faults are
-    then only warnings, but bus and safety faults still stop the basin, and so
-    does the flap if it leaves the vertical while its neighbours are driven.
+    The drive of a disabled paddle is never enabled, but its faults stop the
+    basin like any other. So does the flap if it leaves the vertical while its
+    neighbours are driven.
     """
 
     simulated: bool = False
@@ -376,15 +376,6 @@ class MotionDriver(ABC):
         ready = (self._was_enabled & self._following) | self._off
         return self._goal is Goal.ENABLED and bool(np.all(ready))
 
-    def _judge_disabled(self, flags: NDArray[np.uint32]) -> None:
-        """A disabled paddle: its drive faults are warnings, its tilt is a fault."""
-        own = np.uint32(FaultFlag.DRIVE_FAULT | FaultFlag.FOLLOWING_ERROR | FaultFlag.TORQUE_LIMIT)
-        downgraded = self._off & ((flags & own) != 0)
-        flags[downgraded] = (flags[downgraded] & ~own) | np.uint32(FaultFlag.DRIVE_WARNING)
-        if self._goal is Goal.ENABLED:
-            tilted = self._off & (np.abs(self._actual) > _DISABLED_DRIFT)
-            flags[tilted] |= np.uint32(FaultFlag.FOLLOWING_ERROR)
-
     def _set_goal(self, goal: Goal) -> None:
         self._goal = goal
         self._reset_exchanges = 0
@@ -463,8 +454,9 @@ class MotionDriver(ABC):
         ):
             flags |= bad * np.uint32(flag)
 
-        if self._some_off:
-            self._judge_disabled(flags)
+        if self._some_off and self._goal is Goal.ENABLED:
+            tilted = self._off & (np.abs(self._actual) > _DISABLED_DRIFT)
+            flags[tilted] |= np.uint32(FaultFlag.FOLLOWING_ERROR)
 
         segments = self.axes.segment_count
         good = np.bincount(self.axes.segment, connected & synchronised, segments)
