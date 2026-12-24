@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { degrees, signed } from '../format';
-import type { SeaState } from '../protocol/api';
+import { api, type SeaState } from '../protocol/api';
 import { describeSea } from '../panels/seaForm';
 import { select, useHmi, useReplaying, useShownHead, useSystemState } from '../state/store';
 import { telemetry } from '../state/telemetry';
@@ -52,11 +52,22 @@ export function Viewport() {
     }
     return () => {
       scene.current?.dispose();
+      useHmi.setState({ fps: 0 });
       scene.current = null;
     };
   }, [config]);
 
-  useEffect(() => scene.current?.setSea(JSON.parse(seaKey)), [seaKey, config]);
+  useEffect(() => {
+    const loaded = JSON.parse(seaKey) as SeaState | null;
+    scene.current?.setSea(loaded);
+    if (!loaded?.dataset_id) return;
+    let current = true;
+    api.dataset(loaded.dataset_id).then(
+      (data) => { if (current) scene.current?.setSea(loaded, data.summary.tp_s); },
+      () => undefined, // a recording from another PC: the water keeps its neutral period
+    );
+    return () => { current = false; };
+  }, [seaKey, config]);
   useEffect(() => scene.current?.setGrid(grid), [grid, config]);
 
   return (

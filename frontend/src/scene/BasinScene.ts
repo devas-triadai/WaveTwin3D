@@ -446,8 +446,9 @@ export class BasinScene {
     });
   }
 
-  setSea(sea: SeaState | null): void {
-    this.period = peakPeriod(sea);
+  /** ``filePeriod`` is the peak period of an uploaded file, which the sea state does not hold. */
+  setSea(sea: SeaState | null, filePeriod?: number): void {
+    this.period = peakPeriod(sea, filePeriod);
     this.water.setPeriod(this.period);
     this.arrow.visible = sea !== null;
     const direction = ((sea?.direction_deg ?? 0) * Math.PI) / 180;

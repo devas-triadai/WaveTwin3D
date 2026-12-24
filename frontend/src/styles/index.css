@@ -26,7 +26,7 @@
   .panel { @apply flex flex-col overflow-hidden rounded-md border border-line bg-panel; }
   .panel-title { @apply flex shrink-0 items-center justify-between gap-2 border-b border-line bg-raised px-3 py-1.5; }
   .panel-title h2 { @apply truncate text-[13px] font-semibold uppercase text-slate-100; }
-  .chip { @apply rounded border border-line bg-well px-2 py-0.5 text-xs text-slate-300 hover:border-cyan-500 aria-pressed:border-cyan-500 aria-pressed:text-cyan-300; }
+  .chip { @apply rounded border border-line bg-well px-2 py-0.5 text-xs text-slate-300 enabled:hover:border-cyan-500 disabled:text-slate-500 aria-pressed:border-cyan-500 aria-pressed:text-cyan-300; }
   .overlay { @apply pointer-events-none absolute rounded border border-line bg-ground/80 px-3 py-2 text-xs; }
   .replay-tag { @apply rounded bg-violet-700 px-1.5 text-[11px] font-semibold uppercase text-white; }
   .alarm { @apply absolute inset-x-0 bottom-3 mx-auto flex w-max max-w-[92%] flex-wrap items-baseline gap-x-3 rounded border-2 px-4 py-2 text-[13px]; }

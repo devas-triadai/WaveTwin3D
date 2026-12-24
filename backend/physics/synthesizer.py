@@ -12,6 +12,9 @@ theta_i = atan(X_i / l_i), with l_i the hinge depth.
 A sea state that breaks a limit anywhere in the record returns a
 ``LimitViolation``, which holds no motion data. Nothing is ever clipped.
 
+Uploaded data takes the same path. A spectrum replaces the formula; an elevation
+record is split into its Fourier components, whose measured phases are kept.
+
 The trajectory is at full amplitude from its first sample. The RT core applies
 the ramp-up and ramp-down envelope.
 """
@@ -28,25 +31,44 @@ from typing import Any, Literal
 import netCDF4
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+from scipy.integrate import cumulative_trapezoid
+from scipy.interpolate import CubicSpline
 
 from . import spectra
 from .basin import Basin
 from .biesel import SecondOrderHooks, height_to_stroke_ratio, second_order_displacement
-from .dispersion import wavenumber
+from .dispersion import angular_frequency, wavenumber
 from .spectra import OchiHubbleMode
+from .wave_data import DATA_KINDS, WaveData
 
 Array = NDArray[np.float64]
 ComplexArray = NDArray[np.complex128]
 
-SpectrumName = Literal["regular", "jonswap", "pierson_moskowitz", "ochi_hubble"]
+SpectrumName = Literal[
+    "regular",
+    "jonswap",
+    "tma",
+    "pierson_moskowitz",
+    "ochi_hubble",
+    "custom_spectrum",
+    "custom_time_series",
+]
 CorrectionName = Literal["none", "schaffer_2nd_order"]
 
-_SPECTRA = ("regular", "jonswap", "pierson_moskowitz", "ochi_hubble")
+_SPECTRA = ("regular", "jonswap", "tma", "pierson_moskowitz", "ochi_hubble", *DATA_KINDS)
 _CORRECTIONS = ("none", "schaffer_2nd_order")
 
 # Irregular seas: band relative to the peak frequency, and the shortest repeat period.
 _BAND = (0.4, 4.0)
 _MIN_REPEAT_PERIODS = 100.0
+
+# Uploaded data
+_MAX_LOST_ENERGY = 0.05  # share above the paddles' highest frequency that is refused
+_NOTED_LOSS = 0.001  # share that is worth telling the operator
+_MAX_COMPONENTS = 4096  # beyond this only as many as the duration needs
+# Fade at each end of a record. Not longer than the shortest ramp of the safety
+# kernel (3 s), so the ramps always cover it.
+_FADE_S = 3.0
 
 # Taken off the largest passing scale. Covers peaks between 100 Hz knots.
 _SUGGESTED_MARGIN = 0.01
@@ -66,6 +88,10 @@ class SeaState:
     (+y), positive toward +x. ``hs_m`` is the wave height for a regular wave.
     Ochi-Hubble takes ``swell`` and ``wind_sea`` instead of ``hs_m`` and
     ``tp_s``. ``spreading_s`` = None means long-crested.
+
+    The two custom kinds take their waves from an uploaded file, named by
+    ``dataset_id``. ``wave_scale`` multiplies its heights. An elevation record
+    is reproduced at the origin, the centre of the main wall.
     """
 
     spectrum: SpectrumName
@@ -79,6 +105,9 @@ class SeaState:
     seed: int = 0
     swell: OchiHubbleMode | None = None
     wind_sea: OchiHubbleMode | None = None
+    dataset_id: str | None = None
+    dataset_name: str | None = None  # only for display
+    wave_scale: float = 1.0
 
     def __post_init__(self) -> None:
         if self.spectrum not in _SPECTRA:
@@ -88,7 +117,15 @@ class SeaState:
         if not math.isfinite(self.direction_deg):
             raise ValueError("direction_deg must be finite")
         spectra._require_positive(duration_s=self.duration_s)
-        if self.spectrum == "ochi_hubble":
+        spectra._require_positive(wave_scale=self.wave_scale)
+        if self.custom:
+            if self.dataset_id is None:
+                raise ValueError(f"{self.spectrum} needs an uploaded file (dataset_id)")
+            if any(v is not None for v in (self.hs_m, self.tp_s, self.swell, self.wind_sea)):
+                raise ValueError(f"{self.spectrum} takes heights and periods from its file")
+        elif self.dataset_id is not None or self.wave_scale != 1.0:
+            raise ValueError("dataset_id and wave_scale are only for uploaded data")
+        elif self.spectrum == "ochi_hubble":
             if self.swell is None or self.wind_sea is None:
                 raise ValueError("ochi_hubble needs swell and wind_sea")
             if self.hs_m is not None or self.tp_s is not None:
@@ -103,6 +140,10 @@ class SeaState:
             if self.spectrum == "regular":
                 raise ValueError("a regular wave has one direction; spreading_s must be None")
             spectra._require_positive(spreading_s=self.spreading_s)
+
+    @property
+    def custom(self) -> bool:
+        return self.spectrum in DATA_KINDS
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SeaState:
@@ -126,6 +167,7 @@ class SeaState:
             hs_m=None if self.hs_m is None else self.hs_m * factor,
             swell=mode(self.swell),
             wind_sea=mode(self.wind_sea),
+            wave_scale=self.wave_scale * factor if self.custom else 1.0,
         )
 
 
@@ -137,6 +179,7 @@ class WaveComponents:
     k: Array
     direction: Array  # rad, from +y toward +x
     amplitude: ComplexArray
+    notes: tuple[str, ...] = ()  # what was left out of uploaded data
 
 
 # --- Results ---------------------------------------------------------------
@@ -161,6 +204,7 @@ class PreflightReport:
     accepted: bool
     peaks: dict[str, Peak]  # angle, velocity, acceleration, neighbor_difference
     max_scale: float  # largest wave height factor that passes at every knot
+    notes: tuple[str, ...] = ()
 
     @property
     def violated(self) -> tuple[str, ...]:
@@ -288,12 +332,18 @@ class WaveSynthesizer:
 
     # Components
 
-    def components(self, sea: SeaState) -> WaveComponents:
+    def components(self, sea: SeaState, data: WaveData | None = None) -> WaveComponents:
         """Discretise the sea state; the same seed always gives the same waves."""
         basin = self.basin
         mean = math.radians(sea.direction_deg)
         if not self._can_generate(np.array([mean]))[0]:
             raise ValueError(f"no paddle faces direction_deg = {sea.direction_deg:g}")
+
+        if sea.custom and (data is None or data.kind != sea.spectrum):
+            raise ValueError(f"{sea.spectrum} needs the data of its uploaded file")
+        if sea.spectrum == "custom_time_series":
+            assert data is not None
+            return self._series_components(sea, data, mean)
 
         # A paddle pitch above half a wavelength also makes spurious oblique waves.
         k_limit = math.pi / basin.max_pitch
@@ -306,7 +356,13 @@ class WaveSynthesizer:
                 raise ValueError(
                     f"tp_s = {sea.tp_s:g} gives a wavelength below twice the paddle pitch"
                 )
-            return WaveComponents(omega, k, np.array([mean]), np.array([a_0], dtype=complex))
+            return WaveComponents(omega, k, np.array([mean]), np.array([a_0], dtype=np.complex128))
+
+        if sea.spectrum == "custom_spectrum":
+            assert data is not None
+            omega, k, amplitude, notes = self._spectrum_components(sea, data)
+            rng = np.random.default_rng(sea.seed)
+            return self._random_sea(sea, mean, rng, omega, k, amplitude, notes)
 
         periods, hs = self._peaks_and_height(sea)
         repeat = max(sea.duration_s, _MIN_REPEAT_PERIODS * max(periods))
@@ -323,24 +379,153 @@ class WaveSynthesizer:
             raise ValueError("the spectral peak wavelength is below twice the paddle pitch")
         omega, k = omega[k <= k_limit], k[k <= k_limit]
 
-        amplitude: Array = np.sqrt(2.0 * self._density(sea, omega) * d_omega)
+        amplitude = np.sqrt(2.0 * self._density(sea, omega) * d_omega)
         # Restore the small amount of energy outside the band.
         amplitude *= hs / (4.0 * math.sqrt(0.5 * float(np.sum(amplitude**2))))
 
-        rng = np.random.default_rng(sea.seed)
+        return self._random_sea(sea, mean, np.random.default_rng(sea.seed), omega, k, amplitude)
+
+    def _random_sea(
+        self,
+        sea: SeaState,
+        mean: float,
+        rng: np.random.Generator,
+        omega: Array,
+        k: Array,
+        amplitude: Array,
+        notes: tuple[str, ...] = (),
+    ) -> WaveComponents:
+        """Give each component a random phase and a direction."""
         phase = rng.uniform(0.0, 2.0 * math.pi, len(omega))
+        direction = self._directions(sea, mean, rng, len(omega))
+        phasor = np.asarray(amplitude * np.exp(1j * phase), dtype=np.complex128)
+        return WaveComponents(omega, k, direction, phasor, notes)
+
+    def _directions(
+        self, sea: SeaState, mean: float, rng: np.random.Generator, count: int
+    ) -> Array:
         if sea.spreading_s is None:
-            direction = np.full(len(omega), mean)
-        else:
-            direction = spectra.sample_directions(
-                len(omega), mean, sea.spreading_s, rng, self._can_generate
+            return np.full(count, mean)
+        return spectra.sample_directions(count, mean, sea.spreading_s, rng, self._can_generate)
+
+    # Uploaded data
+
+    def _highest_omega(self) -> float:
+        """The frequency whose wavelength is twice the paddle pitch."""
+        basin = self.basin
+        return float(angular_frequency(math.pi / basin.max_pitch, basin.depth, basin.gravity))
+
+    @staticmethod
+    def _check_lost(lost: float, highest: float) -> tuple[str, ...]:
+        """Refuse or report the share of energy that the paddles cannot make."""
+        hz = highest / (2.0 * math.pi)
+        if lost > _MAX_LOST_ENERGY:
+            raise ValueError(
+                f"{lost:.0%} of the wave energy is above {hz:.2f} Hz, where waves are shorter "
+                "than two paddle pitches and cannot be made"
             )
-        return WaveComponents(omega, k, direction, np.asarray(amplitude * np.exp(1j * phase)))
+        if lost > _NOTED_LOSS:
+            return (f"{lost:.1%} of the wave energy, above {hz:.2f} Hz, was left out.",)
+        return ()
+
+    def _spectrum_components(
+        self, sea: SeaState, data: WaveData
+    ) -> tuple[Array, Array, Array, tuple[str, ...]]:
+        """An uploaded spectrum on the synthesis grid: omega, k, amplitude and notes.
+
+        S is linear between the rows of the file. Each component gets the exact
+        energy of its frequency bin, so a peak narrower than a bin keeps its energy.
+        """
+        basin, highest = self.basin, self._highest_omega()
+        table, density = data.x * 2.0 * math.pi, data.y / (2.0 * math.pi)
+        used = np.flatnonzero(density > 0)
+        low = table[max(used[0] - 1, 0)]
+        high = min(table[min(used[-1] + 1, len(table) - 1)], highest)
+        repeat = max(sea.duration_s, _MIN_REPEAT_PERIODS * data.peak_period_s)
+        if high > low:
+            repeat = max(
+                sea.duration_s, min(repeat, 2.0 * math.pi * _MAX_COMPONENTS / (high - low))
+            )
+        d_omega = 2.0 * math.pi / repeat
+        first = max(1, math.floor(low / d_omega))
+        omega = d_omega * np.arange(first, math.floor(highest / d_omega + 1e-9) + 1, dtype=float)
+        omega = omega[omega <= high + d_omega]
+        if len(omega) == 0:
+            self._check_lost(1.0, highest)
+
+        edges = np.append(omega - 0.5 * d_omega, omega[-1] + 0.5 * d_omega)
+        nodes = np.union1d(table, edges)
+        inside = np.interp(nodes, table, density, left=0.0, right=0.0)
+        # A file may start or end above zero: do not add a ramp outside its range.
+        cumulative = np.zeros(len(nodes))
+        within = (nodes >= table[0]) & (nodes <= table[-1])
+        cumulative[within] = cumulative_trapezoid(inside[within], nodes[within], initial=0.0)
+        cumulative[nodes > table[-1]] = data.m0
+        energy = np.diff(np.interp(edges, nodes, cumulative))
+        kept = energy > 0
+        omega, energy = omega[kept], energy[kept]
+        total = float(np.sum(energy))
+        notes = self._check_lost(max(0.0, 1.0 - total / data.m0), highest)
+        # The rest keeps its Hs, as for the formula spectra.
+        amplitude = np.sqrt(2.0 * energy * data.m0 / total) * sea.wave_scale
+        k = wavenumber(omega, basin.depth, basin.gravity)
+        return omega, k, np.asarray(amplitude), notes
+
+    def _series_components(self, sea: SeaState, data: WaveData, mean: float) -> WaveComponents:
+        """Fourier components of an uploaded elevation record, phases included.
+
+        The record is resampled to the knot rate, or a multiple of it if the
+        file is finer, so that dropping the highest frequencies does not alias.
+        """
+        basin, highest = self.basin, self._highest_omega()
+        if sea.duration_s > data.duration_s + 1e-6:
+            raise ValueError(
+                f"duration_s = {sea.duration_s:g} is longer than the record ({data.duration_s:g} s)"
+            )
+        finest = float(np.median(np.diff(data.x)))
+        rate = basin.knot_rate_hz * max(1, math.ceil(1.0 / (finest * basin.knot_rate_hz) - 1e-6))
+        time = np.arange(math.floor(sea.duration_s * rate + 1e-6) + 1) / rate
+        elevation = CubicSpline(data.x, data.y)(np.minimum(time, data.duration_s))
+        fade = np.clip(np.minimum(time, time[-1] - time) / _FADE_S, 0.0, 1.0)
+        elevation = elevation * 0.5 * (1.0 - np.cos(math.pi * fade))
+
+        # Oblique waves reach the ends of the wall earlier or later than its centre.
+        # Silence after the record keeps its end from wrapping round to its start.
+        k_limit = math.pi / basin.max_pitch
+        slowest = 0.5 * highest / k_limit
+        reach = float(np.max(np.hypot(*basin.position.T)))
+        if sea.spreading_s is None:
+            reach = float(np.max(np.abs(basin.position @ [math.sin(mean), math.cos(mean)])))
+        count = len(time) + math.ceil(reach / slowest * rate)
+        spectrum = np.fft.rfft(elevation, count) * 2.0 / count
+        omega = 2.0 * math.pi * rate / count * np.arange(len(spectrum), dtype=np.float64)
+        energy = np.abs(spectrum) ** 2
+        energy[0] = 0.0
+        share = np.cumsum(energy) / np.sum(energy)
+
+        notes = self._check_lost(float(1.0 - share[omega <= highest][-1]), highest)
+        # Slow drift needs huge strokes and is not a wave. As in the formula spectra,
+        # the band starts well below the lowest frequency that carries real energy.
+        lowest = 0.5 * float(omega[np.searchsorted(share, _MAX_LOST_ENERGY)])
+        if lowest < math.pi / 60.0:
+            raise ValueError("the record is mostly slow drift, with periods above 60 s")
+        drift = float(share[omega < lowest][-1])
+        if drift > _NOTED_LOSS:
+            slow = f"{2.0 * math.pi / lowest:.1f} s"
+            notes += (f"{drift:.1%} of the wave energy, slower than {slow}, was left out.",)
+
+        band = (omega >= lowest) & (omega <= highest)
+        omega = np.asarray(omega[band], dtype=np.float64)
+        phasor = np.asarray(spectrum[band] * sea.wave_scale, dtype=np.complex128)
+        direction = self._directions(sea, mean, np.random.default_rng(sea.seed), len(omega))
+        k = wavenumber(omega, basin.depth, basin.gravity)
+        return WaveComponents(omega, k, direction, phasor, notes)
 
     def _can_generate(self, direction: Array) -> NDArray[np.bool_]:
         """True where at least one paddle faces the direction of travel."""
         travel = np.stack([np.sin(direction), np.cos(direction)])
-        return np.asarray((self.basin.wall_normal @ travel).max(axis=0) > 1e-9)
+        normal = self.basin.wall_normal[self.basin.enabled]
+        return np.asarray((normal @ travel).max(axis=0) > 1e-9)
 
     @staticmethod
     def _peaks_and_height(sea: SeaState) -> tuple[tuple[float, ...], float]:
@@ -350,13 +535,15 @@ class WaveSynthesizer:
         assert sea.hs_m is not None and sea.tp_s is not None
         return (sea.tp_s,), sea.hs_m
 
-    @staticmethod
-    def _density(sea: SeaState, omega: Array) -> Array:
+    def _density(self, sea: SeaState, omega: Array) -> Array:
         if sea.swell is not None and sea.wind_sea is not None:
             return spectra.ochi_hubble(omega, sea.swell, sea.wind_sea)
         assert sea.hs_m is not None and sea.tp_s is not None
         if sea.spectrum == "pierson_moskowitz":
             return spectra.pierson_moskowitz(omega, sea.hs_m, sea.tp_s)
+        if sea.spectrum == "tma":
+            depth, gravity = self.basin.depth, self.basin.gravity
+            return spectra.tma(omega, sea.hs_m, sea.tp_s, depth, sea.gamma, gravity)
         return spectra.jonswap(omega, sea.hs_m, sea.tp_s, sea.gamma)
 
     # Paddle motion
@@ -367,7 +554,7 @@ class WaveSynthesizer:
         cos_beta = self._travel(waves) @ basin.wall_normal.T
         ratio = height_to_stroke_ratio(waves.k[:, None], basin.depth, basin.hinge_height[None, :])
         # Paddles facing away from a component do not contribute to it.
-        gain = np.clip(cos_beta, 0.0, None) / (ratio * basin.hinge_depth)
+        gain = np.clip(cos_beta, 0.0, None) / (ratio * basin.hinge_depth) * basin.enabled
         return np.asarray(-1j * gain * self._incident(waves))
 
     @staticmethod
@@ -394,7 +581,7 @@ class WaveSynthesizer:
             along = travel @ np.array([ny, -nx])
             beta = np.arctan2(along, travel @ np.array([nx, ny]))
             columns = np.flatnonzero(member == index)
-            facing = (np.abs(beta) < np.pi / 2)[:, None]
+            facing = (np.abs(beta) < np.pi / 2)[:, None] * basin.enabled[columns]
             omega, x2 = second_order_displacement(
                 hooks,
                 omega=waves.omega,
@@ -515,9 +702,11 @@ class WaveSynthesizer:
     # Entry point
 
     def synthesize(
-        self, sea: SeaState, *, time: ArrayLike | None = None
+        self, sea: SeaState, data: WaveData | None = None, *, time: ArrayLike | None = None
     ) -> PaddleTrajectory | LimitViolation:
         """Compute theta_i(t) for every paddle and check it against every limit.
+
+        ``data`` is the uploaded file of a custom sea state.
 
         ``time`` defaults to the config's knot rate over ``duration_s``. Limits
         are checked at these samples, so a coarse custom ``time`` weakens them.
@@ -543,14 +732,20 @@ class WaveSynthesizer:
             if np.any(np.diff(times) <= 0):
                 raise ValueError("time must be strictly increasing")
 
-        waves = self.components(sea)
+        waves = self.components(sea, data)
+        notes = waves.notes
+        disabled = self.basin.paddle_count - int(np.count_nonzero(self.basin.enabled))
+        if disabled:
+            notes += (f"{disabled} disabled paddles stay vertical and make no waves.",)
         orders = [self._evaluate(waves.omega, self.paddle_phasors(waves), times)]
         if hooks is not None:
             orders.append(self._evaluate(*self._second_order_phasors(waves, hooks), times))
 
         peaks = self._peaks(orders, 1.0, times)
         worst = _worst(peaks)
-        report = PreflightReport(_within(worst), peaks, self._max_scale(orders, times, peaks))
+        report = PreflightReport(
+            _within(worst), peaks, self._max_scale(orders, times, peaks), notes
+        )
         if not report.accepted:
             return LimitViolation(sea, report, _round_down(report.max_scale))
 

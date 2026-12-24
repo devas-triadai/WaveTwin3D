@@ -151,6 +151,7 @@ class Supervisor:
         self._crashed = False
         self.recording = False  # only shown in telemetry; any thread may set it
         self._replaying = False
+        self._configuring = False
 
         self._seen_state: tuple[Any, ...] = ()
         self._seen_flags = self._no_faults
@@ -317,6 +318,7 @@ class Supervisor:
                 self._finish(None)
             elif pending.ticks_left <= 0:
                 late = self._feedback.drive_state != DriveState.OPERATION_ENABLED
+                late &= self.basin.enabled
                 self.driver.disable()
                 self._finish(
                     CommandError(
@@ -462,6 +464,10 @@ class Supervisor:
             raise CommandError(
                 "INVALID_STATE", f"a sea state cannot be applied in {self.kernel.state.name}"
             )
+        if trajectory.basin.config_crc32 != self.basin.config_crc32:
+            raise CommandError(
+                "INVALID_STATE", "the paddle limits have changed: run the preflight check again"
+            )
         self.check_sea_state(trajectory)
         self._interpolator = KnotInterpolator(trajectory)
         self._wave_ticks = 0
@@ -482,12 +488,64 @@ class Supervisor:
     def set_driver(self, mode: Mode, driver: MotionDriver) -> dict[str, Any]:
         """Swap to a connected driver. Only in IDLE, so with every drive off."""
         self.check_mode_change()
+        if driver.basin.config_crc32 != self.basin.config_crc32:
+            raise CommandError("INVALID_STATE", "the paddle setup has changed: try again")
         if mode == "live" and self.awa.enabled:
             raise CommandError("INVALID_STATE", "switch AWA off before live mode")
         old = self.driver
         self.mode = mode
         self._install(driver)
         old.close()
+        return self.status()
+
+    # Paddle setup. ``begin_setup`` keeps everything at rest while the new
+    # config is checked and written; ``end_setup`` must always follow.
+
+    def check_setup(self) -> None:
+        """Paddle limits and calibration may change only at rest, in shadow mode.
+
+        FAULT is allowed, because disabling a broken paddle may be the only way
+        to clear it. The kernel is in FAULT only once all paddles rest.
+        """
+        self._require_no_replay("paddle setup")
+        self._require_nothing_pending("paddle setup")
+        if self.mode == "live":
+            raise CommandError(
+                "INVALID_STATE", "paddle setup is locked in live mode: switch to shadow mode first"
+            )
+        if self.kernel.state not in (SystemState.IDLE, SystemState.FAULT):
+            raise CommandError(
+                "INVALID_STATE",
+                f"paddle setup is locked in {self.kernel.state.name}: stop and disarm first",
+            )
+
+    def begin_setup(self) -> None:
+        self.check_setup()
+        self._configuring = True
+
+    def end_setup(self) -> None:
+        self._configuring = False
+
+    def reconfigure(
+        self, basin: Basin, config: dict[str, Any], driver: VirtualDriver
+    ) -> dict[str, Any]:
+        """Use new paddle limits. The loaded sea state was checked against the old
+        ones, so it is unloaded. A latched stop and any flap out of line remain."""
+        if not self._configuring:
+            raise CommandError("INVALID_STATE", "paddle setup has not begun")
+        old = self._virtual()
+        driver.take_over(old)
+        self.kernel = self.kernel.with_basin(basin)
+        self.basin, self.config = basin, config
+        self._install(driver)
+        old.close()
+        self._output = self.kernel.step(None, None, self._feedback.fault_flags)
+        self._encoder.set_config(basin.config_crc32)
+        self._on_event("config", {"config": config, "config_crc32": basin.config_crc32})
+        if self._interpolator is not None:
+            self._interpolator = None
+            self._wave_ticks = 0
+            self._on_event("sea_state", {"sea_state": None})
         return self.status()
 
     def begin_replay(self) -> dict[str, Any]:
@@ -548,6 +606,8 @@ class Supervisor:
         return self._pending.future
 
     def _require_nothing_pending(self, command: str) -> None:
+        if self._configuring:
+            raise CommandError("INVALID_STATE", f"{command} refused: the paddle setup is changing")
         if self._pending is not None:
             raise CommandError(
                 "INVALID_STATE", f"{command} refused: {self._pending.name} is still in progress"

@@ -96,6 +96,7 @@ WaveTwin3D/
 │   ├── requirements-dev.txt      test and lint tools
 │   ├── main.py, supervisor.py    server and control loop
 │   ├── storage/, storage_api.py  SQLite, HDF5 sessions, replay (section 5.5)
+│   ├── paddle_setup.py           per-paddle limits and calibration (section 5.6)
 │   ├── vendor/wheels/            offline Python packages (not in git)
 │   ├── rt_core/twincat/          TwinCAT 3 project: the 1 kHz loop
 │   └── wavetwin/
@@ -536,6 +537,10 @@ This is the full content of `config/basin_config.schema.json` (JSON Schema draft
             },
             "neighbor_differential_limit_deg": {
               "$ref": "#/$defs/limit_neighbor_differential_limit_deg"
+            },
+            "enabled": {
+              "type": "boolean",
+              "description": "False keeps the paddle vertical with its drive off. Default true."
             }
           },
           "description": "Per-paddle replacements for paddle_defaults."
@@ -646,6 +651,9 @@ The loader must also reject a config when any of these fail:
 6. In table kinematics, both arrays have equal length, `angle_deg` strictly increases, `position_counts` is strictly monotonic, and the table covers ±`max_angle_deg`.
 7. `trajectory_min_lead_ms` is at least three knot periods.
 8. `hal` = `twincat_ads` requires a non-null `ams_net_id`.
+9. At least one paddle is enabled.
+
+**Disabled paddles** (`overrides.enabled` = `false`). The drive is never enabled and the target stays at 0°. Preflight still applies the neighbor limit against that vertical flap, which can force lower waves. A drive fault, following error or torque limit of the disabled drive itself is only a `DRIVE_WARNING`. Bus and safety faults still stop the basin, and so does the flap if it tilts more than 1° while the other drives are on.
 
 ### 4.4 Scaling to another N
 
@@ -740,6 +748,7 @@ Server to client:
 | `state` | On change | `state`, `mode`, `reason` |
 | `fault` | On change | `paddle_id`, `flags`, `drive_error_code`, `active`, `dc_time_ns` |
 | `lease` | On change | `held`, `is_you` |
+| `config` | After a change of paddle limits | `config`, `config_crc32`. Later frames carry the new `config_crc32` |
 
 Commands:
 
@@ -780,7 +789,7 @@ Sea state example:
 }
 ```
 
-`spectrum` is `regular` or `jonswap`; for `regular`, `hs_m` is the wave height. `correction` is `none` or `schaffer_2nd_order`. Direction is measured from the main wall's normal, positive toward +x. The preflight reply returns `preflight_id`, `accepted`, the peak angle, velocity, acceleration and neighbor differential, the paddle that reached each peak, and `max_scale`, the largest wave height factor that would pass.
+`spectrum` is `regular`, `jonswap`, `tma`, `pierson_moskowitz`, `ochi_hubble`, `custom_spectrum` or `custom_time_series`; for `regular`, `hs_m` is the wave height. `tma` is JONSWAP times the Kitaigorodskii depth factor at the basin's depth, scaled so that `hs_m` is still met. The two custom kinds take `dataset_id` (section 5.5) and `wave_scale`, a factor on the wave heights, instead of `hs_m` and `tp_s`. `correction` is `none` or `schaffer_2nd_order`. Direction is measured from the main wall's normal, positive toward +x. The preflight reply returns `preflight_id`, `accepted`, the peak angle, velocity, acceleration and neighbor differential, the paddle that reached each peak, and `max_scale`, the largest wave height factor that would pass. `notes` lists what was left out of an uploaded file. An upload is refused if more than 5% of its energy is at frequencies the paddles cannot make.
 
 The server also sends `sea_state` when a sea state is loaded, `recording` when recording starts or stops, and `replay` when the replay state changes. `hello` holds `recording` and `replay` too.
 
@@ -812,8 +821,10 @@ The server also sends a `segments` event when a segment's status changes: `segme
 |---|---|---|
 | `GET presets`, `GET presets/{id}`, `DELETE presets/{id}` | | Loading a preset only returns it; it still needs a preflight |
 | `POST presets` | `name`, `sea_state`, `notes`, `overwrite` | An existing name is refused without `overwrite` |
+| `POST sea-state/datasets` | `kind`, `name`, `csv` | `custom_spectrum`: columns `frequency_hz`, `energy_m2_s`. `custom_time_series`: `time_s`, `elevation_m`, 10 to 1200 s. Errors name the line and column |
+| `GET sea-state/datasets/{id}` | | An uploaded file and its summary |
 | `GET calibration`, `GET calibration/{paddle_id}` | | Tables in use; the history of one paddle |
-| `PUT calibration/{paddle_id}` | `angle_deg`, `position_counts`, `notes`, `verified_by` | Used from the next mode change. Live mode needs all tables verified, and one for every paddle or for none |
+| `PUT calibration/{paddle_id}` | `angle_deg`, `position_counts`, `notes`, `verified_by` | Used from the next mode change, change of limits or restart. Live mode needs all tables verified, and one for every paddle or for none |
 | `DELETE calibration/{paddle_id}` | | Back to the config's scaling. The history stays |
 | `GET sessions` | | Also indexes files copied into the recordings folder |
 | `POST recording/start`, `recording/stop`, `GET recording` | `name`, `notes` | |
@@ -822,11 +833,26 @@ The server also sends a `segments` event when a segment's status changes: `segme
 | `POST replay/seek` | `position_s` or `step` | `step` moves by frames |
 | `POST replay/stop`, `GET replay` | | |
 
-**Storage.** SQLite (`data/wavetwin.sqlite3`) holds presets, calibration and the session index. Each session is one HDF5 file in `recordings/`, with one variable per field of the telemetry frame, plus the basin config. The control thread only puts frames in a queue. Another thread compresses them and writes one block per second, so a crash loses about a second at most.
+**Storage.** SQLite (`data/wavetwin.sqlite3`) holds presets, uploaded wave files, calibration and the session index. Each session is one HDF5 file in `recordings/`, with one variable per field of the telemetry frame, plus the basin config. The control thread only puts frames in a queue. Another thread compresses them and writes one block per second, so a crash loses about a second at most.
 
 **Replay.** A replayed frame has the recorded bytes, except `msg_type`. Session time is `(seq - first seq) / telemetry_rate_hz`. Playback sends every frame in order. Each seek sends one binary message of type 3: up to 11 s of frames ending at the new position, which replace everything replayed before.
 
 **Lock.** Replay starts only with the drives off (`IDLE`, `SAFE_STOP` or `FAULT`) and no recording in progress. Until it stops, the supervisor refuses arm, start, reset, mode, AWA, sea state and fault commands with `REPLAY_ACTIVE`. `quick-stop` always works. Live frames keep arriving, and the HMI keeps showing the live state.
+
+### 5.6 Paddle setup
+
+| Path | Body | Notes |
+|---|---|---|
+| `GET basin/config` | | `config`, `config_crc32`, and `locked`: the reason, or null |
+| `PUT basin/paddles/{id}/overrides` | `max_angle_deg`, `max_angular_velocity_deg_s`, `max_angular_acceleration_deg_s2`, `enabled` | Fields not sent stay as they are; null means the basin default |
+| `PUT basin/paddles/overrides` | `first_id`, `last_id`, `overrides` | The same for a range, all or nothing |
+| `GET paddles/{id}/calibration` | | `active` table and `history` |
+| `PUT paddles/{id}/calibration` | `angle_deg` and `position_counts`, or `csv`; `notes`, `verified_by`, `dry_run` | CSV columns `angle_deg`, `position_counts`. `dry_run` checks without saving |
+| `PUT paddles/calibration` | `first_id`, `last_id`, `calibration` | The same for a range |
+
+**Lock.** Changes are accepted only in `IDLE`, or in `FAULT` with all paddles at rest, in shadow mode and outside replay. Limits are also locked while recording, because a session belongs to one config.
+
+**Limits.** They are written to `basin_config.json` and used at once. The loaded sea state is unloaded, because it was checked against the old limits. The write is refused if the file was edited outside the server since it was loaded. Raising a limit sets `commissioning.limits_verified` to `false`, so Live Mode is refused until the limits are signed off again. Lowering one does not.
 
 ## 6. EtherCAT CiA 402 interface contract
 

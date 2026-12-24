@@ -84,6 +84,16 @@ const get = useHmi.getState;
 export const useSystemState = () =>
   useHmi((s) => (s.link === 'live' && !s.replay ? (s.head?.state ?? null) : null));
 
+/** Why paddle limits and calibration cannot change now, or null. The backend decides again. */
+export const useSetupLock = () =>
+  useHmi((s) => {
+    if (s.replay) return 'Exit Replay Mode to change the setup. The limits shown are those of the recorded session.';
+    if (s.link !== 'live' || !s.head) return 'There is no live connection to the backend.';
+    if (s.head.mode === 'live') return 'Switch to Shadow Mode to change the setup.';
+    if (!['IDLE', 'FAULT', 'SAFE_STOP'].includes(s.head.state)) return `The system is ${s.head.state}. Stop and disarm to change the setup.`;
+    return null;
+  });
+
 /** What displays show: the replayed session if one is open, else the live system. */
 export const useShownHead = () =>
   useHmi((s) => (s.replay ? s.replayHead : s.link === 'live' ? s.head : null));

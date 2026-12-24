@@ -8,13 +8,15 @@ export interface PaddleConfig {
   wall_normal: [number, number];
   right_neighbor_id: number | null;
   ethercat: { segment: number; axis_index: number };
-  overrides?: Partial<PaddleDefaults>;
+  overrides?: Partial<PaddleDefaults> & { enabled?: boolean };
 }
 export interface PaddleDefaults {
   width_m: number;
   hinge_depth_m: number;
   flap_height_m: number;
   max_angle_deg: number;
+  max_angular_velocity_deg_s: number;
+  max_angular_acceleration_deg_s2: number;
 }
 export interface BasinConfig {
   basin: {
@@ -27,8 +29,42 @@ export interface BasinConfig {
   paddle_count: number;
   paddle_defaults: PaddleDefaults;
   control: { ethercat_cycle_us: number; telemetry_rate_hz: number };
-  ethercat: { segment_count: number; rated_torque_nm: number };
+  ethercat: { segment_count: number; rated_torque_nm: number; kinematics: Kinematics };
   paddles: PaddleConfig[];
+}
+
+export type Kinematics =
+  | { type: 'linear'; counts_per_rad: number; invert: boolean }
+  | { type: 'table'; angle_deg: number[]; position_counts: number[] };
+
+/** Null goes back to the basin default; a missing field stays as it is. */
+export interface Overrides {
+  max_angle_deg?: number | null;
+  max_angular_velocity_deg_s?: number | null;
+  max_angular_acceleration_deg_s2?: number | null;
+  enabled?: boolean | null;
+}
+export interface CalibrationTable {
+  id: number;
+  paddle_id: number;
+  angle_deg: number[];
+  position_counts: number[];
+  notes: string;
+  verified_by: string | null;
+  created_at: string;
+}
+export interface PaddleCalibration {
+  paddle_id: number;
+  active: CalibrationTable | null;
+  history: CalibrationTable[];
+}
+export interface CalibrationEdit {
+  angle_deg?: number[];
+  position_counts?: number[];
+  csv?: string;
+  notes?: string;
+  verified_by?: string | null;
+  dry_run?: boolean;
 }
 
 export interface Segment {
@@ -38,7 +74,22 @@ export interface Segment {
   synchronised: boolean;
 }
 
-export type Spectrum = 'regular' | 'jonswap' | 'pierson_moskowitz' | 'ochi_hubble';
+export type CustomKind = 'custom_spectrum' | 'custom_time_series';
+export type Spectrum = 'regular' | 'jonswap' | 'tma' | 'pierson_moskowitz' | 'ochi_hubble' | CustomKind;
+/** An uploaded wave file, as the backend read it. */
+export interface Dataset {
+  id: string;
+  kind: CustomKind;
+  name: string;
+  summary: {
+    rows: number;
+    hs_m: number;
+    tp_s: number;
+    duration_s: number | null;
+    max_elevation_m: number | null;
+    notes: string[];
+  };
+}
 export type Correction = 'none' | 'schaffer_2nd_order';
 export interface WaveMode {
   hs_m: number;
@@ -57,6 +108,10 @@ export interface SeaState {
   seed: number;
   swell: WaveMode | null;
   wind_sea: WaveMode | null;
+  // Uploaded data only. Sea states recorded by an older version lack these.
+  dataset_id?: string | null;
+  dataset_name?: string | null;
+  wave_scale?: number;
 }
 
 export interface Peak {
@@ -71,6 +126,7 @@ export interface Preflight {
   accepted: boolean;
   max_scale: number;
   peaks: Partial<Record<LimitName, Peak>>;
+  notes: string[];
   rejection?: {
     code: string;
     message: string;
@@ -223,6 +279,9 @@ function post<T = Status>(path: string, data?: object, timeoutMs?: number): Prom
   );
 }
 
+const put = <T>(path: string, data: object) =>
+  request<T>(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }, 30_000);
+
 export const api = {
   status: () => request<Status>('status', {}),
   paddle: (id: number) => request<PaddleDrive>(`paddles/${id}`, {}),
@@ -240,6 +299,22 @@ export const api = {
     post<{ injected: InjectedFault[] }>('faults/inject', { paddle_id, kind }),
   clear: (paddle_id: number | null) =>
     post<{ injected: InjectedFault[] }>('faults/clear', { paddle_id }),
+
+  uploadData: (kind: CustomKind, name: string, csv: string) =>
+    post<Dataset>('sea-state/datasets', { kind, name, csv }, 60_000),
+  dataset: (id: string) => request<Dataset>(`sea-state/datasets/${encodeURIComponent(id)}`, {}),
+
+  setOverrides: (first_id: number, last_id: number, overrides: Overrides) =>
+    put<{ paddles: PaddleConfig[]; config_crc32: number; sign_off_withdrawn: boolean }>(
+      'basin/paddles/overrides', { first_id, last_id, overrides },
+    ),
+  calibrations: () => request<{ tables: CalibrationTable[] }>('calibration', {}),
+  calibration: (id: number) => request<PaddleCalibration>(`paddles/${id}/calibration`, {}),
+  setCalibration: (first_id: number, last_id: number, calibration: CalibrationEdit) =>
+    put<{ angle_deg: number[]; position_counts: number[]; saved: CalibrationTable[] }>(
+      'paddles/calibration', { first_id, last_id, calibration },
+    ),
+  removeCalibration: (id: number) => request<object>(`calibration/${id}`, { method: 'DELETE' }),
 
   presets: () => request<{ presets: Preset[] }>('presets', {}),
   savePreset: (name: string, sea_state: SeaState, overwrite: boolean) =>

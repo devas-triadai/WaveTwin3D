@@ -20,7 +20,15 @@ class ModeModel(Body):
 
 
 class SeaStateModel(Body):
-    spectrum: Literal["regular", "jonswap", "pierson_moskowitz", "ochi_hubble"]
+    spectrum: Literal[
+        "regular",
+        "jonswap",
+        "tma",
+        "pierson_moskowitz",
+        "ochi_hubble",
+        "custom_spectrum",
+        "custom_time_series",
+    ]
     duration_s: float = Field(gt=0, le=_MAX_DURATION_S)
     hs_m: float | None = Field(default=None, gt=0, le=20)
     tp_s: float | None = Field(default=None, ge=0.2, le=60)
@@ -31,3 +39,7 @@ class SeaStateModel(Body):
     seed: int = Field(default=0, ge=0, lt=2**63)
     swell: ModeModel | None = None
     wind_sea: ModeModel | None = None
+    # Uploaded data only: the file from ``sea-state/datasets``, and a factor on its heights.
+    dataset_id: str | None = Field(default=None, max_length=64)
+    dataset_name: str | None = Field(default=None, max_length=120)
+    wave_scale: float = Field(default=1.0, gt=0, le=10)

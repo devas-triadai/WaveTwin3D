@@ -155,6 +155,15 @@ class VirtualDriver(MotionDriver):
     def close(self) -> None:
         self.disable()
 
+    def take_over(self, old: VirtualDriver) -> None:
+        """Continue from the flap positions and faults of a driver at standstill."""
+        self._tick = old._tick
+        self._theta = old._theta.copy()
+        self._drive, self._error_code = old._drive.copy(), old._error_code.copy()
+        self._realign = old._realign.copy()
+        self._injected = dict(old._injected)
+        self._masks = {kind: mask.copy() for kind, mask in old._masks.items()}
+
     # Fault injection
 
     @property

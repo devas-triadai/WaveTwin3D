@@ -39,7 +39,16 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from physics import Basin, LimitViolation, PaddleTrajectory, SeaState, WaveSynthesizer, load_basin
+from paddle_setup import router as setup_router
+from physics import (
+    Basin,
+    LimitViolation,
+    PaddleTrajectory,
+    SeaState,
+    WaveSynthesizer,
+    load_basin,
+    parse_wave_data,
+)
 from physics.basin import DEFAULT_CONFIG_PATH
 from schemas import Body, SeaStateModel
 from starlette.datastructures import Headers, MutableHeaders
@@ -122,6 +131,7 @@ class SeaStates:
 
     synthesizer: WaveSynthesizer
     supervisor: Supervisor
+    database: Database
     _results: OrderedDict[str, PaddleTrajectory | LimitViolation] = field(
         default_factory=OrderedDict
     )
@@ -132,9 +142,14 @@ class SeaStates:
         try:
             sea = SeaState.from_dict(body.model_dump())
             async with self._lock:
-                result = await asyncio.to_thread(self.synthesizer.synthesize, sea)
+                synthesizer = self.synthesizer
+                result = await asyncio.to_thread(self._synthesize, synthesizer, sea)
         except (ValueError, NotImplementedError) as error:
             raise CommandError("INVALID_MESSAGE", str(error)) from error
+        if synthesizer is not self.synthesizer:
+            raise CommandError(
+                "INVALID_STATE", "the paddle limits changed during the check: run it again"
+            )
         preflight_id = uuid4().hex
         self._results[preflight_id] = result
         while len(self._results) > _KEPT_PREFLIGHTS:
@@ -144,10 +159,29 @@ class SeaStates:
             "accepted": result.accepted,
             "max_scale": result.report.max_scale,
             "peaks": result.report.to_dict()["peaks"],
+            "notes": list(result.report.notes),
         }
         if isinstance(result, LimitViolation):
             answer["rejection"] = _rejection(result)
         return answer
+
+    def _synthesize(
+        self, synthesizer: WaveSynthesizer, sea: SeaState
+    ) -> PaddleTrajectory | LimitViolation:
+        data = None
+        if sea.dataset_id is not None:
+            stored = self.database.dataset(sea.dataset_id)
+            data = parse_wave_data(
+                stored.kind,  # type: ignore[arg-type]
+                stored.csv,
+                synthesizer.basin.depth,
+            )
+        return synthesizer.synthesize(sea, data)
+
+    def set_basin(self, basin: Basin) -> None:
+        """Forget every result that was checked against the old limits."""
+        self.synthesizer = WaveSynthesizer(basin)
+        self._results.clear()
 
     async def apply(self, preflight_id: str) -> dict[str, Any]:
         result = self._results.get(preflight_id)
@@ -288,7 +322,7 @@ def create_app(
         )
         app.state.supervisor = supervisor
         app.state.storage = storage
-        app.state.sea_states = SeaStates(WaveSynthesizer(basin), supervisor)
+        app.state.sea_states = SeaStates(WaveSynthesizer(basin), supervisor, store)
         supervisor.start()
         try:
             yield
@@ -332,6 +366,8 @@ def create_app(
     @app.post("/api/v1/mode")
     async def set_mode(body: ModeSetModel) -> dict[str, Any]:
         control = supervisor()
+        # Paddle setup may have replaced the ones that the server started with.
+        basin, config = app.state.storage.basin, app.state.storage.config
         if body.mode == "live":
             require_commissioned(config)
         await _run(control, control.check_mode_change)
@@ -418,6 +454,13 @@ def create_app(
             hub.remove(client)
 
     app.include_router(router(lambda: app.state.storage))
+    app.include_router(
+        setup_router(
+            Path(config_path),
+            lambda: app.state.storage,
+            lambda changed: app.state.sea_states.set_basin(changed),
+        )
+    )
     if frontend.is_dir():
         app.mount("/", StaticFiles(directory=frontend, html=True), name="frontend")
     return app

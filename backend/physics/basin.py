@@ -36,6 +36,7 @@ class Basin:
     paddle_id: NDArray[np.int64]
     position: Array  # (N, 2), x and y
     wall_normal: Array  # (N, 2)
+    enabled: NDArray[np.bool_]  # a disabled paddle stays vertical with its drive off
     hinge_depth: Array
     max_angle: Array
     max_velocity: Array
@@ -59,13 +60,18 @@ def load_basin(path: str | Path = DEFAULT_CONFIG_PATH) -> Basin:
     """Load a config file; the schema must sit beside it."""
     path = Path(path)
     raw = path.read_bytes()
-    schema = json.loads(path.with_name("basin_config.schema.json").read_text(encoding="utf-8"))
     config = json.loads(raw)
+    check_schema(config, path)
+    return basin_from_config(config, zlib.crc32(raw))
+
+
+def check_schema(config: dict[str, Any], path: Path) -> None:
+    """Raise ConfigError unless ``config`` fits the schema beside ``path``."""
+    schema = json.loads(path.with_name("basin_config.schema.json").read_text(encoding="utf-8"))
     errors = sorted(Draft202012Validator(schema).iter_errors(config), key=lambda e: list(e.path))
     if errors:
         where = "/".join(str(part) for part in errors[0].path) or "(root)"
         raise ConfigError(f"{path.name}: {where}: {errors[0].message}")
-    return basin_from_config(config, zlib.crc32(raw))
 
 
 def basin_from_config(config: dict[str, Any], crc32: int = 0) -> Basin:
@@ -112,6 +118,10 @@ def basin_from_config(config: dict[str, Any], crc32: int = 0) -> Basin:
     if np.any(np.maximum(width[left], width[right]) > distance + 1e-9):
         raise ConfigError("width_m must not exceed the distance to a neighbor")
 
+    enabled = np.array([p.get("overrides", {}).get("enabled", True) for p in paddles], dtype=bool)
+    if not enabled.any():
+        raise ConfigError("at least one paddle must be enabled")
+
     differential = np.deg2rad(values("neighbor_differential_limit_deg"))
     return Basin(
         depth=depth,
@@ -120,6 +130,7 @@ def basin_from_config(config: dict[str, Any], crc32: int = 0) -> Basin:
         paddle_id=np.arange(1, count + 1, dtype=np.int64),
         position=position,
         wall_normal=normal,
+        enabled=enabled,
         hinge_depth=hinge_depth,
         max_angle=np.deg2rad(values("max_angle_deg")),
         max_velocity=np.deg2rad(values("max_angular_velocity_deg_s")),

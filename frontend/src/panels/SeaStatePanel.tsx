@@ -1,10 +1,11 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { DEG } from '../format';
-import type { LimitName, Peak, Preflight, Spectrum } from '../protocol/api';
+import { api, type CustomKind, type LimitName, type Peak, type Preflight, type Spectrum } from '../protocol/api';
 import { loadSeaState, runPreflight, useHmi, useSystemState } from '../state/store';
 import { Compass } from './Compass';
+import { CsvDrop } from './CsvDrop';
 import { Presets } from './Presets';
-import { DEFAULT_FORM, SPECTRA, fromSeaState, toSeaState, withHeightsOf, type ModeForm, type SeaForm } from './seaForm';
+import { COLUMNS, DEFAULT_FORM, SPECTRA, fromSeaState, isCustom, toSeaState, withHeightsOf, type ModeForm, type SeaForm } from './seaForm';
 
 const LIMITS: Record<LimitName, { name: string; unit: string }> = {
   angle: { name: 'Flap angle', unit: '°' },
@@ -44,15 +45,42 @@ export function SeaStatePanel() {
   const loadable = (state === 'IDLE' || state === 'ARMED') && !busy;
 
   const update = (change: Partial<SeaForm>) => setForm((f) => ({ ...f, ...change }));
-  const bind = (key: 'hs' | 'tp' | 'direction' | 'gamma' | 'spreading' | 'duration' | 'seed') => ({
+  const bind = (key: 'hs' | 'tp' | 'direction' | 'gamma' | 'spreading' | 'duration' | 'seed' | 'waveScale') => ({
     value: form[key],
     onChange: (v: string) => update({ [key]: v }),
   });
   const regular = form.spectrum === 'regular';
   const bimodal = form.spectrum === 'ochi_hubble';
+  const custom = isCustom(form.spectrum) ? form.spectrum : null;
+  const file = custom ? form.files[custom] : undefined;
   const outdated = !!preflight && JSON.stringify(preflight.sea) !== JSON.stringify(toSeaState(form));
   const depth = config?.basin.still_water_depth_m;
   const hinge = config?.paddle_defaults.hinge_depth_m;
+
+  const upload = async (kind: CustomKind, name: string, csv: string) => {
+    try {
+      const data = await api.uploadData(kind, name.slice(0, 120), csv);
+      setForm((f) => ({
+        ...f,
+        files: { ...f.files, [kind]: data },
+        waveScale: '1',
+        // Rounded down, because the record cannot be played past its end.
+        duration: data.summary.duration_s === null ? f.duration : String(Math.floor(data.summary.duration_s * 100) / 100),
+      }));
+      return null;
+    } catch (error) {
+      return (error as Error).message;
+    }
+  };
+  // A preset names its file only by id: look up what is in it.
+  const unknown = custom && file && !file.summary ? file.id : null;
+  useEffect(() => {
+    if (!unknown || !custom || link !== 'live') return;
+    api.dataset(unknown).then(
+      (data) => setForm((f) => (f.files[custom]?.id === data.id ? { ...f, files: { ...f.files, [custom]: { ...data, name: f.files[custom]!.name } } } : f)),
+      () => undefined, // the preflight check then says that the file is missing
+    );
+  }, [unknown, custom, link]);
 
   const applySafe = async (rejected: Preflight) => {
     const safe = withHeightsOf(form, rejected.rejection!.suggested_sea_state);
@@ -66,17 +94,33 @@ export function SeaStatePanel() {
       <header className="panel-title"><h2>Sea State Configuration</h2></header>
       <div className="space-y-1.5 p-3">
         <Presets sea={toSeaState(form)} onLoad={(sea) => setForm((f) => fromSeaState(sea, f))} />
-        <div role="group" aria-label="Wave spectrum" className="mb-2.5 grid grid-cols-4 overflow-hidden rounded border border-line">
-          {(Object.keys(SPECTRA) as Spectrum[]).map((s) => (
+        <div role="group" aria-label="Wave spectrum" className="mb-2.5 grid grid-cols-12 overflow-hidden rounded border border-line">
+          {(Object.keys(SPECTRA) as Spectrum[]).map((s, i) => (
             <button
               key={s} aria-pressed={form.spectrum === s} onClick={() => update({ spectrum: s })}
-              className="h-8 bg-well text-xs text-slate-300 hover:bg-raised aria-pressed:bg-cyan-900 aria-pressed:font-semibold aria-pressed:text-white"
+              className={`${i < 4 ? 'col-span-3' : 'col-span-4'} h-8 bg-well text-xs text-slate-300 hover:bg-raised aria-pressed:bg-cyan-900 aria-pressed:font-semibold aria-pressed:text-white`}
             >
               {SPECTRA[s]}
             </button>
           ))}
         </div>
-        {bimodal ? (
+        {custom ? (
+          <>
+            <CsvDrop
+              key={custom} label={custom === 'custom_spectrum' ? 'Spectrum CSV file' : 'Time series CSV file'}
+              columns={COLUMNS[custom]} loaded={file?.name} disabled={link !== 'live'}
+              onFile={(name, text) => upload(custom, name, text)}
+            />
+            {file?.summary && (
+              <div data-testid="dataset" className="num text-xs text-slate-300">
+                Hs {file.summary.hs_m.toFixed(3)} m, Tp {file.summary.tp_s.toFixed(2)} s, {file.summary.rows} rows
+                {file.summary.duration_s !== null && `, ${file.summary.duration_s.toFixed(1)} s`}
+                {file.summary.notes.map((n) => <span key={n} className="block text-amber-200">{n}</span>)}
+              </div>
+            )}
+            <Row label="Height Scale [×]"><NumberInput {...bind('waveScale')} step={0.01} /></Row>
+          </>
+        ) : bimodal ? (
           <>
             <ModeRow name="Swell" value={form.swell} onChange={(swell) => update({ swell })} />
             <ModeRow name="Wind sea" value={form.windSea} onChange={(windSea) => update({ windSea })} />
@@ -95,7 +139,7 @@ export function SeaStatePanel() {
           </label>
           <Compass value={Number(form.direction) || 0} onChange={(d) => update({ direction: String(d) })} />
         </div>
-        {form.spectrum === 'jonswap' && <Row label="Peak Factor [γ]"><NumberInput {...bind('gamma')} step={0.1} /></Row>}
+        {(form.spectrum === 'jonswap' || form.spectrum === 'tma') && <Row label="Peak Factor [γ]"><NumberInput {...bind('gamma')} step={0.1} /></Row>}
         <Row label="Water Depth [h]"><input className="field" disabled value={depth ? `${depth.toFixed(2)} m` : ''} /></Row>
         <Row label="Hinge Depth [d]"><input className="field" disabled value={hinge ? `${hinge.toFixed(2)} m below SWL` : ''} /></Row>
         <p className="text-right text-[11px] text-slate-400">Depths are fixed by the basin config.</p>
@@ -115,7 +159,7 @@ export function SeaStatePanel() {
         {!regular && <Row label="Random Seed"><NumberInput {...bind('seed')} step={1} /></Row>}
 
         <button
-          className="btn btn-cyan mt-3! w-full" disabled={link !== 'live' || preflight?.running}
+          className="btn btn-cyan mt-3! w-full" disabled={link !== 'live' || preflight?.running || (!!custom && !file)}
           onClick={() => void runPreflight(toSeaState(form))}
         >
           {preflight?.running ? 'Checking every paddle…' : 'Preflight check'}
@@ -171,6 +215,8 @@ function PeakLine({ name, peak, violated }: { name: LimitName; peak: Peak; viola
   );
 }
 
+const Notes = ({ notes }: { notes: string[] }) => <>{notes.map((n) => <p key={n} className="text-xs text-amber-200">{n}</p>)}</>;
+
 function Result(p: { result: Preflight; loadable: boolean; onSafe: (r: Preflight) => void }) {
   const { result } = p;
   const loaded = useHmi((s) => JSON.stringify(s.status?.sea_state) === JSON.stringify(s.preflight?.sea));
@@ -183,6 +229,7 @@ function Result(p: { result: Preflight; loadable: boolean; onSafe: (r: Preflight
         <ul className="space-y-1">
           {peaks.filter(([n]) => violated.includes(n)).map(([n, peak]) => <PeakLine key={n} name={n} peak={peak} violated />)}
         </ul>
+        <Notes notes={result.notes} />
         <button className="btn btn-soft w-full normal-case!" onClick={() => p.onSafe(result)}>
           Apply Safe Scale Factor (×{safe_scale_factor})
         </button>
@@ -194,6 +241,7 @@ function Result(p: { result: Preflight; loadable: boolean; onSafe: (r: Preflight
     <div data-testid="accepted" className="space-y-2 rounded border border-green-600 bg-green-950/50 p-2.5">
       <strong className="block text-green-200">WITHIN LIMITS (passes up to ×{(Math.floor(result.max_scale * 100) / 100).toFixed(2)})</strong>
       <ul className="space-y-1">{peaks.map(([n, peak]) => <PeakLine key={n} name={n} peak={peak} violated={false} />)}</ul>
+      <Notes notes={result.notes} />
       <button className="btn btn-cyan w-full" disabled={!p.loadable || loaded} onClick={() => void loadSeaState(result.preflight_id)}>
         {loaded ? 'Loaded' : 'Load sea state'}
       </button>

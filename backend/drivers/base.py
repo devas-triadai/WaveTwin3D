@@ -37,6 +37,7 @@ Mask = NDArray[np.bool_]
 CSP_MODE = 8
 _TORQUE_LIMIT_S = 0.1  # time at the torque limit that raises TORQUE_LIMIT
 _RESET_EXCHANGES = 5  # length of the fault reset pulse
+_DISABLED_DRIFT = math.radians(1.0)  # largest tilt of a disabled flap while others move
 _ALIGN_RATE = math.radians(0.5)  # rad/s, closes the small offset left when enabling
 
 
@@ -276,7 +277,12 @@ class DriverFeedback:
 
 
 class MotionDriver(ABC):
-    """N servo axes behind one interface."""
+    """N servo axes behind one interface.
+
+    The drive of a disabled paddle is never enabled. Its own drive faults are
+    then only warnings, but bus and safety faults still stop the basin, and so
+    does the flap if it leaves the vertical while its neighbours are driven.
+    """
 
     simulated: bool = False
     transition_timeout_s: float = 2.0  # longest time to enable all drives or clear faults
@@ -295,6 +301,8 @@ class MotionDriver(ABC):
         self.axes_in_segment = np.bincount(self.axes.segment, minlength=self.axes.segment_count)
 
         count = basin.paddle_count
+        self._off = ~basin.enabled
+        self._some_off = bool(self._off.any())
         self._goal = Goal.DISABLED
         self._sequence = 0
         self._reset_exchanges = 0
@@ -365,7 +373,17 @@ class MotionDriver(ABC):
 
     @property
     def all_enabled(self) -> bool:
-        return self._goal is Goal.ENABLED and bool(np.all(self._was_enabled & self._following))
+        ready = (self._was_enabled & self._following) | self._off
+        return self._goal is Goal.ENABLED and bool(np.all(ready))
+
+    def _judge_disabled(self, flags: NDArray[np.uint32]) -> None:
+        """A disabled paddle: its drive faults are warnings, its tilt is a fault."""
+        own = np.uint32(FaultFlag.DRIVE_FAULT | FaultFlag.FOLLOWING_ERROR | FaultFlag.TORQUE_LIMIT)
+        downgraded = self._off & ((flags & own) != 0)
+        flags[downgraded] = (flags[downgraded] & ~own) | np.uint32(FaultFlag.DRIVE_WARNING)
+        if self._goal is Goal.ENABLED:
+            tilted = self._off & (np.abs(self._actual) > _DISABLED_DRIFT)
+            flags[tilted] |= np.uint32(FaultFlag.FOLLOWING_ERROR)
 
     def _set_goal(self, goal: Goal) -> None:
         self._goal = goal
@@ -394,10 +412,13 @@ class MotionDriver(ABC):
         reset = self._reset_exchanges > 0
         self._reset_exchanges -= reset
         self._sequence = (self._sequence + 1) & 0xFFFFFFFF
+        words = controlwords(self._state, self._goal, reset)
+        if self._some_off:
+            words[self._off] = controlwords(self._state[self._off], Goal.DISABLED, reset)
         raw = self._transfer(
             PdoCommand(
                 sequence=self._sequence,
-                controlword=controlwords(self._state, self._goal, reset),
+                controlword=words,
                 target_position=self.kinematics.to_counts(self._target),
                 velocity_offset=self.kinematics.rate_to_counts(
                     self._target, np.where(enabled, velocity, 0.0)
@@ -441,6 +462,9 @@ class MotionDriver(ABC):
             ((raw.digital_inputs & 0b11) != 0, FaultFlag.LIMIT_SWITCH),
         ):
             flags |= bad * np.uint32(flag)
+
+        if self._some_off:
+            self._judge_disabled(flags)
 
         segments = self.axes.segment_count
         good = np.bincount(self.axes.segment, connected & synchronised, segments)

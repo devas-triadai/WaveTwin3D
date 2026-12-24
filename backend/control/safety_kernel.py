@@ -395,6 +395,15 @@ class SafetyKernel:
         config = json.loads(Path(path).read_text(encoding="utf-8"))
         return cls(basin, KernelSettings.from_config(config))
 
+    def with_basin(self, basin: Basin) -> SafetyKernel:
+        """A kernel for changed limits. Only at rest; a latched stop stays latched."""
+        self._require("a change of limits", SystemState.IDLE, SystemState.FAULT)
+        new = SafetyKernel(basin, self.settings)
+        new._state, new._reason, new._latched = self._state, self._reason, self._latched
+        new._latched_flags = self._latched_flags.copy()
+        new._input_flags = self._input_flags.copy()
+        return new
+
     @property
     def state(self) -> SystemState:
         return self._state
@@ -518,6 +527,7 @@ class SafetyKernel:
             self._trip(StopReason.TARGET_INVALID)
             return
 
+        wanted[~self.basin.enabled] = 0.0  # also without an AWA correction
         wanted *= self._envelope.step()
         flags = self.limiter.violations(wanted, self._angle, self._velocity)
         velocity = (wanted - self._angle) / self.settings.cycle_s

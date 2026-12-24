@@ -16,6 +16,8 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.integrate import cumulative_trapezoid, quad
 from scipy.special import gammaln
 
+from .dispersion import GRAVITY, wavenumber
+
 Array = NDArray[np.float64]
 
 
@@ -79,6 +81,51 @@ def jonswap(omega: ArrayLike, hs: float, tp: float, gamma: float = 3.3) -> Array
     w = np.asarray(omega, dtype=float)
     enhancement = _peak_enhancement(w * tp / (2.0 * np.pi), gamma)
     return _unimodal(w, hs, tp, 1.0) * enhancement * _jonswap_normalisation(float(gamma))
+
+
+def depth_factor(omega: ArrayLike, depth: float, gravity: float = GRAVITY) -> Array:
+    """Kitaigorodskii's phi(omega, h): 0 in very shallow and 1 in deep water.
+
+    phi = tanh^2(kh) / (1 + 2kh / sinh(2kh)), from the full dispersion relation.
+    """
+    _require_positive(depth=depth, gravity=gravity)
+    w = np.asarray(omega, dtype=float)
+    kh = np.atleast_1d(wavenumber(w, depth, gravity)) * depth
+    # sinh overflows for short waves, where the quotient is 0 anyway.
+    ratio = np.ones_like(kh)
+    wet = kh > 0
+    ratio[wet] = 2.0 * kh[wet] / np.sinh(np.minimum(2.0 * kh[wet], 700.0))
+    return np.asarray(np.tanh(kh) ** 2 / (1.0 + ratio)).reshape(w.shape)
+
+
+@lru_cache(maxsize=128)
+def _tma_normalisation(gamma: float, tp: float, depth: float, gravity: float) -> float:
+    """Factor that keeps m0 = Hs^2 / 16 after the depth factor."""
+    omega = 2.0 * np.pi / tp * np.geomspace(0.1, 50.0, 20001)
+    deep = jonswap(omega, 1.0, tp, gamma)
+    shallow = deep * depth_factor(omega, depth, gravity)
+    return float(np.trapezoid(deep, omega) / np.trapezoid(shallow, omega))
+
+
+def tma(
+    omega: ArrayLike,
+    hs: float,
+    tp: float,
+    depth: float,
+    gamma: float = 3.3,
+    gravity: float = GRAVITY,
+) -> Array:
+    """TMA (Texel-Marsen-Arsloe) spectrum: JONSWAP times the depth factor.
+
+    ``hs`` is the height in the basin, so the energy that the depth factor
+    takes out is put back. The depth changes only the shape of the spectrum:
+    a flatter tail and, in shallow water, a peak slightly above 1 / tp.
+    """
+    deep = jonswap(omega, hs, tp, gamma)  # checks hs, tp and gamma
+    factor = depth_factor(omega, depth, gravity)
+    return np.asarray(
+        deep * factor * _tma_normalisation(float(gamma), float(tp), float(depth), float(gravity))
+    )
 
 
 @dataclass(frozen=True)

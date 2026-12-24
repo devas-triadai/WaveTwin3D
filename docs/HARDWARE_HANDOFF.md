@@ -268,7 +268,7 @@ For each paddle, measure flap angle against drive counts:
 3. Take at least 9 points over the full range, more where the slope changes. Approach every point from the same side, then repeat from the other side: the difference is the backlash.
 4. The table must reach past ±`max_angle_deg`. Angles must rise, and counts must only rise or only fall. The software refuses anything else, and at most 129 points are allowed.
 
-Store it with `PUT /api/v1/calibration/{paddle_id}`:
+Import it as a CSV file with the columns `angle_deg,position_counts` in the HMI's **Paddle Setup** tab, check the curve, and tick **Mark verified**. The drives must be off and the system in Shadow Mode. Or store it with `PUT /api/v1/paddles/{paddle_id}/calibration`:
 
 ```json
 {
@@ -279,7 +279,7 @@ Store it with `PUT /api/v1/calibration/{paddle_id}`:
 }
 ```
 
-The numbers above are only an example. Tables are kept in `data/wavetwin.sqlite3`, with every earlier version. A new table is used from the next mode change or restart. Live Mode is refused if any table lacks `verified_by`, or if only some of the paddles have one.
+The numbers above are only an example. Tables are kept in `data/wavetwin.sqlite3`, with every earlier version. A new table is used from the next mode change, change of paddle limits or restart. The tab can also save one table for a range of paddles; for Live Mode, measure each linkage. Live Mode is refused if any table lacks `verified_by`, or if only some of the paddles have one.
 
 ### 5.3 `plant_gain_n_per_rad`
 

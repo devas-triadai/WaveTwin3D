@@ -12,13 +12,22 @@ describe('sea state form', () => {
     expect(toSeaState({ ...DEFAULT_FORM, hs: '' }).hs_m).toBeNull();
   });
 
-  it.each(['regular', 'jonswap', 'pierson_moskowitz', 'ochi_hubble'] as const)(
+  it.each(['regular', 'jonswap', 'tma', 'pierson_moskowitz', 'ochi_hubble', 'custom_spectrum', 'custom_time_series'] as const)(
     'a loaded %s preset gives back the same sea state', (spectrum) => {
-      const other = { ...DEFAULT_FORM, spectrum, hs: '0.11', tp: '1.9', seed: '7', spreading: '', duration: '90' };
+      const other = { ...DEFAULT_FORM, spectrum, hs: '0.11', tp: '1.9', seed: '7', spreading: '', duration: '90', gamma: '2',
+        files: { custom_spectrum: { id: 'a', name: 'a.csv' }, custom_time_series: { id: 'b', name: 'b.csv' } }, waveScale: '0.4' };
       const sea = toSeaState(other);
       expect(toSeaState(fromSeaState(sea, DEFAULT_FORM))).toEqual(sea);
     },
   );
+
+  it('scales an uploaded file instead of a height', () => {
+    const form = { ...DEFAULT_FORM, spectrum: 'custom_spectrum' as const, files: { custom_spectrum: { id: 'a', name: 'a.csv' } } };
+    const sea = toSeaState(form);
+    expect(sea).toMatchObject({ hs_m: null, tp_s: null, dataset_id: 'a', wave_scale: 1 });
+    expect(withHeightsOf(form, { ...sea, wave_scale: 0.1 + 0.2 }).waveScale).toBe('0.3');
+    expect(toSeaState({ ...form, spectrum: 'jonswap' })).toMatchObject({ dataset_id: null, wave_scale: 1 });
+  });
 
   it('never rounds a safe height up', () => {
     const sea = { ...toSeaState(DEFAULT_FORM), hs_m: 0.38698 };

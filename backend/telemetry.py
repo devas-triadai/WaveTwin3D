@@ -70,8 +70,11 @@ class FrameEncoder:
         header["magic"], header["version"], header["msg_type"] = MAGIC, VERSION, MSG_TELEMETRY
         header["header_bytes"] = HEADER.itemsize
         header["paddle_count"], header["field_mask"] = paddle_count, FIELD_MASK
-        header["config_crc32"] = config_crc32
+        self.set_config(config_crc32)
         self._seq = 0
+
+    def set_config(self, crc32: int) -> None:
+        self._frame["header"]["config_crc32"] = crc32
 
     def encode(self, header: dict[str, Any], arrays: dict[str, NDArray[Any]]) -> bytes:
         self._seq = (self._seq + 1) & 0xFFFFFFFF

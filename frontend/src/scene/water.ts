@@ -10,7 +10,8 @@ const STEP_S = 1 / 60;
 const SMOOTH_S = 0.05;
 
 /** Peak period of the loaded sea, or a neutral value when none is loaded. */
-export function peakPeriod(sea: SeaState | null): number {
+export function peakPeriod(sea: SeaState | null, filePeriod?: number): number {
+  if (filePeriod) return filePeriod;
   if (sea?.tp_s) return sea.tp_s;
   const modes = [sea?.swell, sea?.wind_sea].filter((m) => m != null);
   return modes.sort((a, b) => b.hs_m - a.hs_m)[0]?.tp_s ?? 2.5;

@@ -1,4 +1,4 @@
-"""SQLite store for sea-state presets, session metadata and paddle calibration.
+"""SQLite store for presets, uploaded wave data, session metadata and calibration.
 
 The recordings themselves are HDF5 files (``session_file``). Everything here
 can be called from any thread; calls are serialised.
@@ -6,17 +6,18 @@ can be called from any thread; calls are serialised.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE presets (
@@ -57,6 +58,16 @@ CREATE TABLE calibration (
 );
 CREATE UNIQUE INDEX one_active_table ON calibration (paddle_id) WHERE active = 1;
 """
+# Added by version 2. The CSV text is kept as uploaded.
+_DATASETS = """
+CREATE TABLE datasets (
+    id          TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    csv         TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+"""
 
 
 class StorageError(RuntimeError):
@@ -82,6 +93,17 @@ class Preset:
     notes: str
     created_at: str
     updated_at: str
+
+
+@dataclass(frozen=True)
+class Dataset:
+    """An uploaded wave file. The id is a hash of its kind and content."""
+
+    id: str
+    kind: str
+    name: str
+    csv: str
+    created_at: str
 
 
 @dataclass(frozen=True)
@@ -163,10 +185,11 @@ class Database:
                 f"{self.path} was written by a newer WaveTwin (schema {version}, "
                 f"this version reads {SCHEMA_VERSION})"
             )
-        if version == 0:
+        if version < SCHEMA_VERSION:
+            script = _DATASETS if version == 1 else _SCHEMA + _DATASETS
             # One script, so a crash cannot leave half of the tables behind.
             self._db.executescript(
-                f"BEGIN IMMEDIATE; {_SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                f"BEGIN IMMEDIATE; {script} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
             )
 
     def close(self) -> None:
@@ -227,6 +250,27 @@ class Database:
             if db.execute("DELETE FROM presets WHERE id = ?", (preset_id,)).rowcount == 0:
                 raise NotFoundError(f"there is no preset {preset_id}")
 
+    # --- Uploaded wave data --------------------------------------------------
+
+    def dataset(self, dataset_id: str) -> Dataset:
+        rows = self._all("SELECT * FROM datasets WHERE id = ?", dataset_id)
+        if not rows:
+            raise NotFoundError(
+                f"the uploaded wave file {dataset_id} is not stored here: upload it again"
+            )
+        return _build(Dataset, rows[0])
+
+    def save_dataset(self, kind: str, name: str, csv: str) -> Dataset:
+        """The same content again replaces only the name."""
+        dataset_id = hashlib.sha256(f"{kind}\n{csv}".encode()).hexdigest()[:16]
+        with self._transaction() as db:
+            row = db.execute(
+                "INSERT INTO datasets (id, kind, name, csv, created_at) VALUES (?, ?, ?, ?, ?)"
+                " ON CONFLICT (id) DO UPDATE SET name = excluded.name RETURNING *",
+                (dataset_id, kind, name, csv, utc_now()),
+            ).fetchone()
+        return _build(Dataset, row)
+
     # --- Sessions ----------------------------------------------------------
 
     def sessions(self) -> list[SessionRow]:
@@ -267,6 +311,10 @@ class Database:
         )
         return [_build(CalibrationTable, r) for r in rows]
 
+    def active_calibration(self, paddle_id: int) -> CalibrationTable | None:
+        rows = self._all("SELECT * FROM calibration WHERE paddle_id = ? AND active = 1", paddle_id)
+        return _build(CalibrationTable, rows[0]) if rows else None
+
     def save_calibration(
         self,
         paddle_id: int,
@@ -276,21 +324,33 @@ class Database:
         verified_by: str | None = None,
     ) -> CalibrationTable:
         """Put a new table in use. The caller has checked it against ``Kinematics``."""
+        return self.save_calibrations([paddle_id], angle_deg, position_counts, notes, verified_by)[
+            0
+        ]
+
+    def save_calibrations(
+        self,
+        paddle_ids: Iterable[int],
+        angle_deg: list[float],
+        position_counts: list[int],
+        notes: str = "",
+        verified_by: str | None = None,
+    ) -> list[CalibrationTable]:
+        """Put the same new table in use for several paddles, all of them or none."""
+        angles, counts, now = json.dumps(angle_deg), json.dumps(position_counts), utc_now()
+        rows = []
         with self._transaction() as db:
-            db.execute("UPDATE calibration SET active = 0 WHERE paddle_id = ?", (paddle_id,))
-            row = db.execute(
-                "INSERT INTO calibration (paddle_id, angle_deg, position_counts, notes,"
-                " verified_by, created_at, active) VALUES (?, ?, ?, ?, ?, ?, 1) RETURNING *",
-                (
-                    paddle_id,
-                    json.dumps(angle_deg),
-                    json.dumps(position_counts),
-                    notes,
-                    verified_by,
-                    utc_now(),
-                ),
-            ).fetchone()
-        return _build(CalibrationTable, row)
+            for paddle_id in paddle_ids:
+                db.execute("UPDATE calibration SET active = 0 WHERE paddle_id = ?", (paddle_id,))
+                rows.append(
+                    db.execute(
+                        "INSERT INTO calibration (paddle_id, angle_deg, position_counts, notes,"
+                        " verified_by, created_at, active) VALUES (?, ?, ?, ?, ?, ?, 1)"
+                        " RETURNING *",
+                        (paddle_id, angles, counts, notes, verified_by, now),
+                    ).fetchone()
+                )
+        return [_build(CalibrationTable, row) for row in rows]
 
     def remove_calibration(self, paddle_id: int) -> None:
         """Take a paddle's table out of use. It stays in the history."""

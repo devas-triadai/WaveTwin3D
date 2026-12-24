@@ -44,7 +44,8 @@ export function HeatmapPanel() {
         const x = GUTTER + k * cw;
         const y = r * ch;
         const fault = frame?.faults[i];
-        c.fillStyle = !frame || !live ? UNKNOWN : fault ? FAULT : band(Math.abs(frame.torque[i]!));
+        const off = config?.paddles[i]?.overrides?.enabled === false;
+        c.fillStyle = !frame || !live || (off && !fault) ? UNKNOWN : fault ? FAULT : band(Math.abs(frame.torque[i]!));
         c.fillRect(x, y + 1, cw - GAP, ch - 3);
         if (fault && live) {
           // A cross as well as a colour, so a fault never depends on hue.
@@ -94,7 +95,7 @@ export function HeatmapPanel() {
           />
           <div className="flex flex-wrap gap-x-3 text-xs text-slate-300">
             <span className="text-slate-400">|Torque| %:</span>
-            {([[NOMINAL, '0–30 nominal'], [DYNAMIC, '30–70 dynamic'], [PEAK, '>70 peak'], [FAULT, '✕ fault']] as const).map(([color, name]) => (
+            {([[NOMINAL, '0–30 nominal'], [DYNAMIC, '30–70 dynamic'], [PEAK, '>70 peak'], [FAULT, '✕ fault'], [UNKNOWN, 'disabled']] as const).map(([color, name]) => (
               <span key={name} className="flex items-center gap-1.5">
                 <span className="size-2.5" style={{ background: color }} />{name}
               </span>

@@ -381,6 +381,10 @@
             },
             "neighbor_differential_limit_deg": {
               "$ref": "#/$defs/limit_neighbor_differential_limit_deg"
+            },
+            "enabled": {
+              "type": "boolean",
+              "description": "False keeps the paddle vertical with its drive off. Default true."
             }
           },
           "description": "Per-paddle replacements for paddle_defaults."

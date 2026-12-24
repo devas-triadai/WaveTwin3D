@@ -73,6 +73,7 @@ export const telemetry = {
 let socket: WebSocket | null = null;
 let attempt = 0;
 let crc: number | null = null;
+let previousCrc: number | null = null;
 let liveConfig: BasinConfig | null = null;
 let lastFrameAt = 0;
 let arrivals: number[] = [];
@@ -93,6 +94,7 @@ function onBinary(buffer: ArrayBuffer): void {
 
 function onFrame(frame: Frame): void {
   if (crc === null) return; // nothing can be drawn before hello
+  if (frame.configCrc32 === previousCrc) return; // sent just before the limits changed
   if (frame.configCrc32 !== crc) throw new Error('telemetry belongs to another basin config');
   const last = live.frame;
   if (last && frame.seq > last.seq + 1) dropped += frame.seq - last.seq - 1;
@@ -211,22 +213,30 @@ interface Hello {
   replay: ReplayDetails | null;
 }
 
+function onConfig(config: BasinConfig, config_crc32: number): void {
+  if (crc === config_crc32) return;
+  previousCrc = crc;
+  crc = config_crc32;
+  liveConfig = config;
+  live.history = newHistory(config);
+  set((s) => ({ config, selected: Math.min(s.selected, config.paddle_count) }));
+}
+
 function onMessage(text: string): void {
   const { type, data } = JSON.parse(text) as { type: string; data: unknown };
   if (type === 'hello') {
     const hello = data as Hello;
-    const config = hello.config;
-    if (crc !== hello.config_crc32) {
-      crc = hello.config_crc32;
-      liveConfig = config;
-      live.history = newHistory(config);
-      set((s) => ({ config, selected: Math.min(s.selected, config.paddle_count) }));
-    }
+    onConfig(hello.config, hello.config_crc32);
     set({ segments: hello.segments, linkError: null, recording: hello.recording });
     onReplayStatus(hello.replay);
     attempt = 0;
     void refreshStatus();
     void refreshDrive();
+  } else if (type === 'config') {
+    const { config, config_crc32 } = data as Pick<Hello, 'config' | 'config_crc32'>;
+    onConfig(config, config_crc32);
+    set({ preflight: null }); // it was checked against the old limits
+    void refreshStatus();
   } else if (type === 'segments') {
     set({ segments: (data as { segments: Segment[] }).segments });
   } else if (type === 'recording') {
