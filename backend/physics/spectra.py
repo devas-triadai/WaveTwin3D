@@ -56,6 +56,16 @@ def pierson_moskowitz(omega: ArrayLike, hs: float, tp: float) -> Array:
     return _unimodal(omega, hs, tp, 1.0)
 
 
+def ittc(omega: ArrayLike, hs: float, tp: float) -> Array:
+    """ITTC / Bretschneider two-parameter spectrum.
+
+    S(f) = 5/16 Hs^2 fp^4 f^-5 exp(-5/4 (fp/f)^4). ``pierson_moskowitz`` is the
+    same curve here, because it too is written in terms of both Hs and Tp.
+    """
+    _require_positive(hs=hs, tp=tp)
+    return _unimodal(omega, hs, tp, 1.0)
+
+
 def _peak_enhancement(x: Array, gamma: float) -> Array:
     sigma = np.where(x <= 1.0, 0.07, 0.09)
     return np.asarray(gamma ** np.exp(-((x - 1.0) ** 2) / (2.0 * sigma**2)))
@@ -145,6 +155,26 @@ def ochi_hubble(omega: ArrayLike, swell: OchiHubbleMode, wind_sea: OchiHubbleMod
     return _unimodal(omega, swell.hs_m, swell.tp_s, swell.shape) + _unimodal(
         omega, wind_sea.hs_m, wind_sea.tp_s, wind_sea.shape
     )
+
+
+# --- White noise -----------------------------------------------------------
+
+
+def shape_white_noise(
+    amplitude: Array, line: NDArray[np.int64], length: int, rng: np.random.Generator
+) -> NDArray[np.complex128]:
+    """Complex amplitudes of a Gaussian white-noise record filtered to a spectrum.
+
+    ``amplitude[j]`` is the target amplitude at Fourier line ``line[j]`` of a
+    record of ``length`` samples. Unlike random phases alone, the noise also makes
+    the amplitudes random (Rayleigh distributed), as in a natural sea. The total
+    energy is then set to that of ``amplitude``.
+    """
+    if np.any((line < 1) | (line >= length / 2)):
+        raise ValueError("the sample rate is too low for the highest wave frequency")
+    noise = np.fft.rfft(rng.standard_normal(length))[line] / np.sqrt(length)
+    shaped = amplitude * noise
+    return np.asarray(shaped * np.sqrt(np.sum(amplitude**2) / np.sum(np.abs(shaped) ** 2)))
 
 
 # --- Directional spreading -------------------------------------------------

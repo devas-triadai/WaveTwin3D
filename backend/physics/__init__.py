@@ -2,6 +2,7 @@
 
 from .basin import Basin, ConfigError, basin_from_config, check_schema, load_basin
 from .biesel import InteractionPairs, SecondOrderHooks
+from .record import WaveRecord
 from .spectra import OchiHubbleMode
 from .synthesizer import (
     LimitViolation,
@@ -23,6 +24,7 @@ __all__ = [
     "SeaState",
     "SecondOrderHooks",
     "WaveData",
+    "WaveRecord",
     "WaveSynthesizer",
     "basin_from_config",
     "check_schema",

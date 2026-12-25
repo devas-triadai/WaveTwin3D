@@ -1,19 +1,32 @@
-import type { Correction, CustomKind, Dataset, SeaState, Spectrum, WaveMode } from '../protocol/api';
+import type { Correction, CustomKind, Dataset, Method, SeaState, Spectrum, WaveMode } from '../protocol/api';
 import { signed } from '../format';
 
 export const SPECTRA: Record<Spectrum, string> = {
   regular: 'Regular',
   jonswap: 'JONSWAP',
-  tma: 'TMA',
+  ittc: 'ITTC',
   pierson_moskowitz: 'PM',
   ochi_hubble: 'Ochi-Hubble',
+  tma: 'TMA',
   custom_spectrum: 'CSV Spectrum',
   custom_time_series: 'CSV Record',
+};
+export const ABOUT: Record<Spectrum, string> = {
+  regular: 'One sine wave.',
+  jonswap: 'Peaked wind sea, scaled to Hs for any γ.',
+  ittc: 'ITTC / Bretschneider, two parameters. The same curve as PM, which here also takes Hs and Tp.',
+  pierson_moskowitz: 'Pierson-Moskowitz shape, scaled to Hs and Tp.',
+  ochi_hubble: 'Two peaks: swell and wind sea.',
+  tma: 'JONSWAP for the water depth of this basin.',
+  custom_spectrum: 'Your own S(f) from a CSV file.',
+  custom_time_series: 'Your own elevation record from a CSV file. Its phases are kept.',
 };
 export const COLUMNS: Record<CustomKind, string> = {
   custom_spectrum: 'frequency_hz, energy_m2_s',
   custom_time_series: 'time_s, elevation_m',
 };
+/** Seas made from random numbers: the ones that take a method and frequency bins. */
+export const isRandom = (s: Spectrum) => s !== 'regular' && s !== 'custom_time_series';
 export const isCustom = (s: Spectrum): s is CustomKind => s in COLUMNS;
 /** The summary is missing until a file named by a preset has been looked up. */
 export type FileRef = Pick<Dataset, 'id' | 'name'> & Partial<Pick<Dataset, 'summary'>>;
@@ -33,6 +46,9 @@ export interface SeaForm {
   windSea: ModeForm;
   files: Partial<Record<CustomKind, FileRef>>;
   waveScale: string;
+  method: Method;
+  bins: string; // empty = as many as the duration needs
+  sampleRate: string; // empty = the knot rate
 }
 export interface ModeForm {
   hs: string;
@@ -54,6 +70,9 @@ export const DEFAULT_FORM: SeaForm = {
   windSea: { hs: '0.10', tp: '2.0', shape: '1.5' },
   files: {},
   waveScale: '1',
+  method: 'phase',
+  bins: '512',
+  sampleRate: '100',
 };
 
 // An empty or malformed number becomes null, which the backend refuses by field name.
@@ -82,6 +101,9 @@ export function toSeaState(f: SeaForm): SeaState {
     dataset_id: file?.id ?? null,
     dataset_name: file?.name ?? null,
     wave_scale: isCustom(f.spectrum) ? number(f.waveScale) : 1,
+    method: isRandom(f.spectrum) ? f.method : 'phase',
+    frequency_bins: isRandom(f.spectrum) ? number(f.bins) : null,
+    sample_rate_hz: number(f.sampleRate),
   };
 }
 
@@ -105,6 +127,10 @@ export function fromSeaState(sea: SeaState, f: SeaForm): SeaForm {
       ? { ...f.files, [sea.spectrum]: { id: sea.dataset_id, name: sea.dataset_name ?? sea.dataset_id } }
       : f.files,
     waveScale: isCustom(sea.spectrum) ? String(sea.wave_scale ?? 1) : f.waveScale,
+    // Presets saved before these options existed mean the automatic values.
+    method: isRandom(sea.spectrum) ? (sea.method ?? 'phase') : f.method,
+    bins: isRandom(sea.spectrum) ? String(sea.frequency_bins ?? '') : f.bins,
+    sampleRate: String(sea.sample_rate_hz ?? ''),
   };
 }
 

@@ -789,7 +789,30 @@ Sea state example:
 }
 ```
 
-`spectrum` is `regular`, `jonswap`, `tma`, `pierson_moskowitz`, `ochi_hubble`, `custom_spectrum` or `custom_time_series`; for `regular`, `hs_m` is the wave height. `tma` is JONSWAP times the Kitaigorodskii depth factor at the basin's depth, scaled so that `hs_m` is still met. The two custom kinds take `dataset_id` (section 5.5) and `wave_scale`, a factor on the wave heights, instead of `hs_m` and `tp_s`. `correction` is `none` or `schaffer_2nd_order`. Direction is measured from the main wall's normal, positive toward +x. The preflight reply returns `preflight_id`, `accepted`, the peak angle, velocity, acceleration and neighbor differential, the paddle that reached each peak, and `max_scale`, the largest wave height factor that would pass. `notes` lists what was left out of an uploaded file. An upload is refused if more than 5% of its energy is at frequencies the paddles cannot make.
+`spectrum` is `regular`, `jonswap`, `tma`, `pierson_moskowitz`, `ittc`, `ochi_hubble`, `custom_spectrum` or `custom_time_series`; for `regular`, `hs_m` is the wave height. `tma` is JONSWAP times the Kitaigorodskii depth factor at the basin's depth, scaled so that `hs_m` is still met. The two custom kinds take `dataset_id` (section 5.5) and `wave_scale`, a factor on the wave heights, instead of `hs_m` and `tp_s`. `correction` is `none` or `schaffer_2nd_order`. Direction is measured from the main wall's normal, positive toward +x. The preflight reply returns `preflight_id`, `accepted`, the peak angle, velocity, acceleration and neighbor differential, the paddle that reached each peak, and `max_scale`, the largest wave height factor that would pass. `notes` lists what was left out of an uploaded file. An upload is refused if more than 5% of its energy is at frequencies the paddles cannot make.
+
+`ittc` is the two-parameter ITTC / Bretschneider spectrum. `pierson_moskowitz` gives the same curve, because here it also takes both `hs_m` and `tp_s`.
+
+Options for random seas, so not for `regular` and `custom_time_series`:
+
+| Field | Values | Meaning |
+|---|---|---|
+| `method` | `phase` (default), `noise` | `phase`: amplitudes from S(f), random phases. `noise`: Gaussian white noise shaped to S(f), so the amplitudes are random too; the motion comes from an inverse FFT |
+| `frequency_bins` | 64 to 4096, or null | Components across the band. The waves repeat after bins / bandwidth seconds, and `notes` says so if that is shorter than the record. Null: as many as the duration needs |
+| `seed` | integer | Also accepted as `random_seed` |
+
+`sample_rate_hz` (10 to 1000, or null for the knot rate) applies to every sea state. It sets the rate of the preview and the CSV export only: motion and limit checks always use `trajectory_knot_rate_hz`.
+
+The reply also holds what the engineer inspects before approval, for rejected sea states too:
+
+| Field | Content |
+|---|---|
+| `metrics` | `calculated_hs_m` (4σ of the record), `peak_period_s`, `sample_count`, `dt_s`, `peak_angle_deg`, `peak_velocity_deg_s` |
+| `preview_time_s`, `preview_eta_m` | Elevation at the centre of the main wall |
+| `preview_paddle_angle_deg`, `preview_paddle_id` | Command of the paddle closest to its angle limit, at full amplitude |
+| `preview_freq_hz`, `preview_spectrum_m2_hz` | Target S(f). Empty for `regular` |
+
+Each array has at most 2,000 points. They are the extremes of short stretches of the record, so they are not evenly spaced and no crest is lost.
 
 The server also sends `sea_state` when a sea state is loaded, `recording` when recording starts or stops, and `replay` when the replay state changes. `hello` holds `recording` and `replay` too.
 
@@ -805,6 +828,7 @@ Error codes: `REPLAY_ACTIVE`, `NOT_FOUND`, `ALREADY_EXISTS`, `UNREADABLE`, `DISK
 | `GET paddles/{paddle_id}` | | One drive: `segment`, `axis_index`, CiA 402 `drive_state`, `drive_error_code`, `flags`, `names` |
 | `sea-state/preflight` | Sea state | If over a limit: `accepted` is false, and `rejection` holds `safe_scale_factor` and `suggested_sea_state` |
 | `sea-state/apply` | `preflight_id` | |
+| `GET preflight/export.csv` | `preflight_id`, optional | All samples: `time_s`, `elevation_m`, `paddle_N_angle_deg`. Without an id, the newest preflight. Refused if it did not pass |
 | `mode` | `mode` | `shadow` or `live` |
 | `awa` | `enabled` | Refused in live mode until AWA runs in the RT core |
 | `motion/arm`, `motion/disarm` | none | Arm is refused while a flap is more than 0.5° from vertical |
@@ -853,6 +877,19 @@ The server also sends a `segments` event when a segment's status changes: `segme
 **Lock.** Changes are accepted only in `IDLE`, or in `FAULT` with all paddles at rest, in shadow mode and outside replay. Limits are also locked while recording, because a session belongs to one config.
 
 **Limits.** They are written to `basin_config.json` and used at once. The loaded sea state is unloaded, because it was checked against the old limits. The write is refused if the file was edited outside the server since it was loaded. Raising a limit sets `commissioning.limits_verified` to `false`, so Live Mode is refused until the limits are signed off again. Lowering one does not.
+
+### 5.7 HMI views
+
+Four tabs. The status bar and Quick Stop are on all of them.
+
+| Tab | Content |
+|---|---|
+| 1 Preflight & Spectrum | Sea state settings, metrics, charts of η(t), S(f) and θ(t), approval |
+| 2 3D Drive & Digital Twin | Motion controls, 3D basin, heatmap, scope |
+| 3 Paddle Setup & Calibration | Section 5.6 |
+| 4 Replay Mode | Recorded sessions and the player |
+
+**Gate.** "Approve" sends `sea-state/apply` for a preflight that passed and still matches the settings on screen. Tab 2 keeps Arm and Start disabled until the backend reports a loaded sea state. A change of paddle limits unloads it, which closes the gate again. The backend itself refuses Start without a loaded sea state; for Arm the gate exists only in the HMI.
 
 ## 6. EtherCAT CiA 402 interface contract
 

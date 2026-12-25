@@ -14,6 +14,7 @@ import asyncio
 import ctypes
 import json
 import logging
+import math
 import sys
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
@@ -37,7 +38,7 @@ from drivers import (
 )
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from paddle_setup import router as setup_router
 from physics import (
@@ -143,7 +144,7 @@ class SeaStates:
             sea = SeaState.from_dict(body.model_dump())
             async with self._lock:
                 synthesizer = self.synthesizer
-                result = await asyncio.to_thread(self._synthesize, synthesizer, sea)
+                result, preview = await asyncio.to_thread(self._synthesize, synthesizer, sea)
         except (ValueError, NotImplementedError) as error:
             raise CommandError("INVALID_MESSAGE", str(error)) from error
         if synthesizer is not self.synthesizer:
@@ -154,12 +155,22 @@ class SeaStates:
         self._results[preflight_id] = result
         while len(self._results) > _KEPT_PREFLIGHTS:
             self._results.popitem(last=False)
+        peaks, record = result.report.peaks, result.record
         answer = {
             "preflight_id": preflight_id,
             "accepted": result.accepted,
             "max_scale": result.report.max_scale,
             "peaks": result.report.to_dict()["peaks"],
             "notes": list(result.report.notes),
+            "metrics": {
+                "calculated_hs_m": record.calculated_hs_m,
+                "peak_period_s": record.peak_period_s,
+                "sample_count": len(record.time),
+                "dt_s": 1.0 / record.sample_rate_hz,
+                "peak_angle_deg": math.degrees(peaks["angle"].value),
+                "peak_velocity_deg_s": math.degrees(peaks["velocity"].value),
+            },
+            **preview,
         }
         if isinstance(result, LimitViolation):
             answer["rejection"] = _rejection(result)
@@ -167,7 +178,7 @@ class SeaStates:
 
     def _synthesize(
         self, synthesizer: WaveSynthesizer, sea: SeaState
-    ) -> PaddleTrajectory | LimitViolation:
+    ) -> tuple[PaddleTrajectory | LimitViolation, dict[str, Any]]:
         data = None
         if sea.dataset_id is not None:
             stored = self.database.dataset(sea.dataset_id)
@@ -176,7 +187,19 @@ class SeaStates:
                 stored.csv,
                 synthesizer.basin.depth,
             )
-        return synthesizer.synthesize(sea, data)
+        result = synthesizer.synthesize(sea, data)
+        return result, result.record.preview()
+
+    async def export_csv(self, preflight_id: str | None) -> str:
+        """The record of a passed preflight; of the newest one without an id."""
+        if preflight_id is None:
+            preflight_id = next(reversed(self._results), "")
+        result = self._results.get(preflight_id)
+        if result is None:
+            raise CommandError("NOT_FOUND", "no such preflight: run the preflight check again")
+        if isinstance(result, LimitViolation):
+            raise CommandError("LIMIT_EXCEEDED", result.message, _rejection(result))
+        return await asyncio.to_thread(result.record.to_csv)
 
     def set_basin(self, basin: Basin) -> None:
         """Forget every result that was checked against the old limits."""
@@ -358,6 +381,16 @@ def create_app(
         """An over-limit sea state is a normal answer: ``accepted`` is false and
         ``rejection`` holds the reason and ``safe_scale_factor``."""
         return ok(await app.state.sea_states.preflight(body))
+
+    @app.get("/api/v1/preflight/export.csv")
+    async def export_preflight(preflight_id: str | None = None) -> Response:
+        """Elevation and flap command as a file. Refused for a sea state over a limit."""
+        text = await app.state.sea_states.export_csv(preflight_id)
+        return Response(
+            text,
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="wavetwin_preflight.csv"'},
+        )
 
     @app.post("/api/v1/sea-state/apply")
     async def apply(body: ApplyModel) -> dict[str, Any]:

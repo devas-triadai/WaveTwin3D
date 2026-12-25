@@ -864,11 +864,76 @@ def test_over_limit_sea_state_is_rejected_with_a_safe_scale(api):
         {"unknown": 1},
         {"duration_s": 1e6},
         {"correction": "schaffer_2nd_order"},
+        {"method": "noise"},  # a regular wave is not random
+        {"spectrum": "jonswap", "frequency_bins": 10},
+        {"spectrum": "jonswap", "method": "pink"},
+        {"sample_rate_hz": 5},
+        {"seed": 1, "random_seed": 2},
     ],
 )
 def test_bad_sea_states_are_refused(api, change):
     error = api.refused("sea-state/preflight", 422, "INVALID_MESSAGE", **{**MODERATE, **change})
     assert error["message"]
+
+
+NOISE = {
+    "spectrum": "ittc",
+    "hs_m": 0.15,
+    "tp_s": 2.5,
+    "duration_s": 120.0,
+    "method": "noise",
+    "frequency_bins": 512,
+    "random_seed": 99,
+    "sample_rate_hz": 50.0,
+}
+
+
+def export(api, **params):
+    return api.client.get("/api/v1/preflight/export.csv", params=params)
+
+
+def test_preflight_answers_with_metrics_and_chart_data(api):
+    result = api.ok("sea-state/preflight", **NOISE)
+    assert result["accepted"] is True
+    metrics = result["metrics"]
+    assert metrics["calculated_hs_m"] == pytest.approx(0.15, rel=0.1)
+    assert metrics["peak_period_s"] == pytest.approx(2.5)
+    assert (metrics["sample_count"], metrics["dt_s"]) == (6001, 0.02)
+    peaks = result["peaks"]
+    assert metrics["peak_angle_deg"] == pytest.approx(math.degrees(peaks["angle"]["value"]))
+    assert metrics["peak_velocity_deg_s"] == pytest.approx(
+        math.degrees(peaks["velocity"]["value"])
+    )
+    assert result["preview_paddle_id"] == peaks["angle"]["paddle_ids"][0]
+    names = ("preview_time_s", "preview_eta_m", "preview_paddle_angle_deg")
+    assert len({len(result[name]) for name in names}) == 1
+    assert 1000 < len(result["preview_time_s"]) <= 2000
+    assert len(result["preview_freq_hz"]) == len(result["preview_spectrum_m2_hz"]) > 100
+    loaded = api.ok("sea-state/apply", preflight_id=result["preflight_id"])["sea_state"]
+    assert (loaded["method"], loaded["frequency_bins"], loaded["seed"]) == ("noise", 512, 99)
+
+
+def test_export_gives_the_verified_record(api):
+    result = api.ok("sea-state/preflight", **NOISE)
+    response = export(api, preflight_id=result["preflight_id"])
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/csv")
+    assert "attachment" in response.headers["content-disposition"]
+    lines = response.text.splitlines()
+    assert lines[0] == f"time_s,elevation_m,paddle_{result['preview_paddle_id']}_angle_deg"
+    assert len(lines) == 1 + result["metrics"]["sample_count"]
+    assert export(api).text == response.text  # the newest one
+
+
+def test_export_refuses_what_has_not_passed(api):
+    assert export(api, preflight_id="nonsense").status_code == 404
+    rejected = api.ok("sea-state/preflight", **OVER_LIMIT)
+    assert len(rejected["preview_eta_m"]) > 0  # shown, but not exported
+    assert rejected["metrics"]["peak_angle_deg"] > 15
+    for params in ({}, {"preflight_id": rejected["preflight_id"]}):
+        response = export(api, **params)
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "LIMIT_EXCEEDED"
 
 
 def test_api_full_run_quick_stop_and_reset(api):

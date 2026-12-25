@@ -75,7 +75,7 @@ export interface Segment {
 }
 
 export type CustomKind = 'custom_spectrum' | 'custom_time_series';
-export type Spectrum = 'regular' | 'jonswap' | 'tma' | 'pierson_moskowitz' | 'ochi_hubble' | CustomKind;
+export type Spectrum = 'regular' | 'jonswap' | 'tma' | 'pierson_moskowitz' | 'ittc' | 'ochi_hubble' | CustomKind;
 /** An uploaded wave file, as the backend read it. */
 export interface Dataset {
   id: string;
@@ -90,6 +90,8 @@ export interface Dataset {
     notes: string[];
   };
 }
+/** Random phases with fixed amplitudes, or filtered Gaussian white noise. */
+export type Method = 'phase' | 'noise';
 export type Correction = 'none' | 'schaffer_2nd_order';
 export interface WaveMode {
   hs_m: number;
@@ -112,6 +114,9 @@ export interface SeaState {
   dataset_id?: string | null;
   dataset_name?: string | null;
   wave_scale?: number;
+  method?: Method;
+  frequency_bins?: number | null; // null: as many as the duration needs
+  sample_rate_hz?: number | null; // of the preview and export; null: the knot rate
 }
 
 export interface Peak {
@@ -127,6 +132,21 @@ export interface Preflight {
   max_scale: number;
   peaks: Partial<Record<LimitName, Peak>>;
   notes: string[];
+  metrics: {
+    calculated_hs_m: number;
+    peak_period_s: number;
+    sample_count: number;
+    dt_s: number;
+    peak_angle_deg: number;
+    peak_velocity_deg_s: number;
+  };
+  // At most 2,000 points each, chosen so that no crest is lost.
+  preview_time_s: number[];
+  preview_eta_m: number[];
+  preview_paddle_angle_deg: number[];
+  preview_paddle_id: number; // the paddle closest to its angle limit
+  preview_freq_hz: number[]; // empty for a regular wave
+  preview_spectrum_m2_hz: number[];
   rejection?: {
     code: string;
     message: string;
@@ -286,6 +306,16 @@ export const api = {
   status: () => request<Status>('status', {}),
   paddle: (id: number) => request<PaddleDrive>(`paddles/${id}`, {}),
   preflight: (sea: SeaState) => post<Preflight>('sea-state/preflight', sea, 120_000),
+  /** The full record behind the charts. Refused unless the preflight passed. */
+  exportPreflight: async (preflight_id: string): Promise<Blob> => {
+    const path = `/api/v1/preflight/export.csv?preflight_id=${encodeURIComponent(preflight_id)}`;
+    const response = await fetch(path, { signal: AbortSignal.timeout(60_000) }).catch(() => {
+      throw new ApiError('NO_CONNECTION', 'The backend cannot be reached.');
+    });
+    if (response.ok) return response.blob();
+    const body = (await response.json().catch(() => null)) as { error?: ApiError } | null;
+    throw new ApiError(body?.error?.code ?? 'INTERNAL', body?.error?.message ?? `HTTP ${response.status}`);
+  },
   applySeaState: (preflight_id: string) => post('sea-state/apply', { preflight_id }),
   mode: (mode: Mode) => post('mode', { mode }, 30_000),
   awa: (enabled: boolean) => post('awa', { enabled }),

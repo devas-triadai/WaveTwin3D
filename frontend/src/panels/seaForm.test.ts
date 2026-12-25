@@ -12,14 +12,31 @@ describe('sea state form', () => {
     expect(toSeaState({ ...DEFAULT_FORM, hs: '' }).hs_m).toBeNull();
   });
 
-  it.each(['regular', 'jonswap', 'tma', 'pierson_moskowitz', 'ochi_hubble', 'custom_spectrum', 'custom_time_series'] as const)(
+  it.each(['regular', 'jonswap', 'tma', 'pierson_moskowitz', 'ittc', 'ochi_hubble', 'custom_spectrum', 'custom_time_series'] as const)(
     'a loaded %s preset gives back the same sea state', (spectrum) => {
       const other = { ...DEFAULT_FORM, spectrum, hs: '0.11', tp: '1.9', seed: '7', spreading: '', duration: '90', gamma: '2',
-        files: { custom_spectrum: { id: 'a', name: 'a.csv' }, custom_time_series: { id: 'b', name: 'b.csv' } }, waveScale: '0.4' };
+        files: { custom_spectrum: { id: 'a', name: 'a.csv' }, custom_time_series: { id: 'b', name: 'b.csv' } }, waveScale: '0.4',
+        method: 'noise' as const, bins: '256', sampleRate: '50' };
       const sea = toSeaState(other);
       expect(toSeaState(fromSeaState(sea, DEFAULT_FORM))).toEqual(sea);
     },
   );
+
+  it('sends method and bins only for random seas', () => {
+    const form = { ...DEFAULT_FORM, method: 'noise' as const, bins: '256' };
+    expect(toSeaState({ ...form, spectrum: 'ittc' })).toMatchObject({ method: 'noise', frequency_bins: 256 });
+    expect(toSeaState({ ...form, spectrum: 'ittc', bins: '' }).frequency_bins).toBeNull();
+    for (const spectrum of ['regular', 'custom_time_series'] as const) {
+      expect(toSeaState({ ...form, spectrum })).toMatchObject({ method: 'phase', frequency_bins: null });
+    }
+  });
+
+  it('a preset from before these options keeps its old waves', () => {
+    const { method: _m, frequency_bins: _b, sample_rate_hz: _s, ...old } = toSeaState(DEFAULT_FORM);
+    expect(toSeaState(fromSeaState(old, { ...DEFAULT_FORM, method: 'noise' }))).toMatchObject({
+      method: 'phase', frequency_bins: null, sample_rate_hz: null,
+    });
+  });
 
   it('scales an uploaded file instead of a height', () => {
     const form = { ...DEFAULT_FORM, spectrum: 'custom_spectrum' as const, files: { custom_spectrum: { id: 'a', name: 'a.csv' } } };

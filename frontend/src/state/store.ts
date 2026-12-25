@@ -4,6 +4,8 @@ import {
   type BasinConfig, type PaddleDrive, type Preflight, type Recording, type ReplayDetails, type SeaState, type Segment, type Status,
 } from '../protocol/api';
 import type { Mode, SystemState } from '../protocol/frame';
+import { DEFAULT_FORM, toSeaState, type SeaForm } from '../panels/seaForm';
+import { gateOf } from './gate';
 
 export type Link = 'connecting' | 'live' | 'stale' | 'lost';
 
@@ -38,7 +40,11 @@ export interface PreflightRun {
   error?: string;
 }
 
+export type Tab = 'preflight' | 'drive' | 'setup' | 'replay';
+
 interface Hmi {
+  tab: Tab;
+  form: SeaForm; // kept here, so that changing tabs does not lose it
   link: Link;
   linkError: string | null;
   config: BasinConfig | null; // of the basin on screen: the session's own one during replay
@@ -54,9 +60,12 @@ interface Hmi {
   busy: string | null;
   notice: Notice | null;
   preflight: PreflightRun | null;
+  approvedId: string | null; // the preflight whose sea state this page loaded
 }
 
 export const useHmi = create<Hmi>(() => ({
+  tab: 'preflight',
+  form: DEFAULT_FORM,
   link: 'connecting',
   linkError: null,
   config: null,
@@ -72,6 +81,7 @@ export const useHmi = create<Hmi>(() => ({
   busy: null,
   notice: null,
   preflight: null,
+  approvedId: null,
 }));
 
 const set = useHmi.setState;
@@ -98,6 +108,19 @@ export const useSetupLock = () =>
 export const useShownHead = () =>
   useHmi((s) => (s.replay ? s.replayHead : s.link === 'live' ? s.head : null));
 export const useReplaying = () => useHmi((s) => s.replay !== null);
+
+/** Where the operator is between preflight and drive. */
+export const useGate = () => {
+  const preflight = useHmi((s) => s.preflight);
+  const form = useHmi((s) => s.form);
+  const approvedId = useHmi((s) => s.approvedId);
+  const loaded = useHmi((s) => !!s.status?.sea_state);
+  return gateOf({ preflight, sea: toSeaState(form), approvedId, loaded });
+};
+
+export const showTab = (tab: Tab) => set({ tab });
+export const updateForm = (change: Partial<SeaForm> | ((f: SeaForm) => SeaForm)) =>
+  set((s) => ({ form: typeof change === 'function' ? change(s.form) : { ...s.form, ...change } }));
 
 export function select(id: number): void {
   const n = get().config?.paddle_count ?? 1;
@@ -150,7 +173,7 @@ export async function command(title: string, call: () => Promise<unknown>): Prom
   }
 }
 
-/** Replay controls never wait for a motion command, but report a refusal the same way. */
+/** Replay controls and file actions never wait for a motion command, but report a refusal the same way. */
 export async function replayCommand(title: string, call: () => Promise<unknown>): Promise<boolean> {
   try {
     await call();
@@ -209,4 +232,20 @@ export async function runPreflight(sea: SeaState): Promise<Preflight | null> {
   }
 }
 
-export const loadSeaState = (id: string) => command('Load sea state', () => api.applySeaState(id));
+/** The engineer has inspected the charts: load this sea state and open the drive view. */
+export async function approvePreflight(id: string): Promise<void> {
+  const done = await command('Approve preflight', async () => {
+    const status = await api.applySeaState(id);
+    set({ status, approvedId: id });
+  });
+  if (done) showTab('drive');
+}
+
+export const exportPreflight = (id: string) =>
+  replayCommand('Export CSV', async () => {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(await api.exportPreflight(id));
+    link.download = 'wavetwin_preflight.csv';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  });

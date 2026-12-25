@@ -13,26 +13,10 @@ export function clock(seconds: number, digits = 2): string {
   return `${minutes}:${(total - minutes * 60).toFixed(digits).padStart(digits ? digits + 3 : 2, '0')}`;
 }
 
-/** Recording and replay. In replay it turns into the scrubber. */
-export function SessionBar() {
-  const replay = useHmi((s) => s.replay);
-  const [choosing, setChoosing] = useState(false);
-  return (
-    <div className="relative shrink-0">
-      {replay ? (
-        <Player replay={replay} onChoose={() => setChoosing(!choosing)} />
-      ) : (
-        <Recorder choosing={choosing} onChoose={() => setChoosing(!choosing)} />
-      )}
-      {choosing && <Picker onClose={() => setChoosing(false)} />}
-    </div>
-  );
-}
-
-function Recorder({ choosing, onChoose }: { choosing: boolean; onChoose: () => void }) {
+/** Record button and clock, for the drive bar. */
+export function Recorder() {
   const recording = useHmi((s) => s.recording);
   const connected = useHmi((s) => s.link === 'live');
-  const state = useHmi((s) => s.head?.state);
   const [, tick] = useState(0);
   const [pending, setPending] = useState(false);
   useEffect(() => {
@@ -40,7 +24,6 @@ function Recorder({ choosing, onChoose }: { choosing: boolean; onChoose: () => v
     const timer = setInterval(() => tick((n) => n + 1), 250);
     return () => clearInterval(timer);
   }, [recording]);
-  const atRest = state === 'IDLE' || state === 'FAULT' || state === 'SAFE_STOP';
   const toggle = async () => {
     setPending(true);
     await (recording
@@ -49,33 +32,24 @@ function Recorder({ choosing, onChoose }: { choosing: boolean; onChoose: () => v
     setPending(false);
   };
   return (
-    <section className="panel flex-row! items-center gap-3 px-3 py-1.5" aria-label="Recording">
-      <button className={`btn btn-sm ${recording ? 'btn-soft' : 'btn-plain'}`} disabled={!connected || pending} onClick={() => void toggle()}>
+    <div className="flex items-center gap-2">
+      <button
+        className={`btn btn-sm ${recording ? 'btn-soft' : 'btn-plain'}`} disabled={!connected || pending} onClick={() => void toggle()}
+        title="Saves all channels of every paddle at the telemetry rate"
+      >
         {recording ? 'Stop recording' : 'Record'}
       </button>
-      {recording ? (
-        <span data-testid="recording" className="flex items-center gap-2">
+      {recording && (
+        <span data-testid="recording" className="flex items-center gap-1.5 text-xs" title={recording.name}>
           <span className="size-2.5 rounded-full bg-red-500" />
-          Recording <strong>{recording.name}</strong>
           <span className="num">{clock(Math.max(0, (Date.now() - Date.parse(recording.started_at)) / 1000), 0)}</span>
         </span>
-      ) : (
-        <span className="text-slate-400">Saves all channels of every paddle at the telemetry rate.</span>
       )}
-      <span className="ml-auto text-xs text-slate-400">
-        {recording ? 'Stop the recording to replay.' : connected && !atRest ? 'Disarm to replay.' : ''}
-      </span>
-      <button
-        className="btn btn-cyan btn-sm" aria-expanded={choosing}
-        disabled={!connected || !!recording || !atRest} onClick={onChoose}
-      >
-        Replay Mode
-      </button>
-    </section>
+    </div>
   );
 }
 
-function Player({ replay, onChoose }: { replay: ReplayDetails; onChoose: () => void }) {
+export function Player({ replay }: { replay: ReplayDetails }) {
   const shown = useHmi((s) => s.replayHead?.timeS ?? s.replay?.position_s ?? 0);
   const liveState = useHmi((s) => s.head?.state ?? 'UNKNOWN');
   const [drag, setDrag] = useState<number | null>(null);
@@ -108,7 +82,6 @@ function Player({ replay, onChoose }: { replay: ReplayDetails; onChoose: () => v
         >
           Live system: {liveState} · controls locked
         </span>
-        <button className="btn btn-plain btn-sm" onClick={onChoose}>Sessions</button>
         <button className="btn btn-cyan btn-sm" onClick={run('Exit replay', api.closeReplay)}>Exit replay</button>
       </div>
       <div className="mt-2 flex items-center gap-2">
@@ -160,38 +133,43 @@ const STATUS_NOTE: Partial<Record<Session['status'], string>> = {
   interrupted: 'cut short', failed: 'failed', missing: 'file missing', recording: 'recording',
 };
 
-/** Not a modal dialog: Quick Stop must stay within reach. */
-function Picker({ onClose }: { onClose: () => void }) {
+/** Every recording in the folder. Opening one locks the motion controls. */
+export function SessionList() {
+  const recording = useHmi((s) => s.recording !== null);
+  const connected = useHmi((s) => s.link === 'live');
+  const state = useHmi((s) => s.head?.state);
+  const atRest = state === 'IDLE' || state === 'FAULT' || state === 'SAFE_STOP';
+  const lock = !connected ? 'There is no live connection to the backend.'
+    : recording ? 'Stop the recording to replay a session.'
+      : !atRest ? `The system is ${state}. Stop and disarm to replay a session.` : null;
   const [list, setList] = useState<Sessions | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   useEffect(() => {
+    if (!connected) return;
+    setError(null);
     api.sessions().then(setList, (e: Error) => setError(e.message));
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    addEventListener('keydown', onKey);
-    return () => removeEventListener('keydown', onKey);
-    // Loaded once each time the list is opened.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [connected, recording]);
   const open = async (session: Session) => {
     setOpening(true);
-    const opened = await replayCommand('Replay', () => api.openReplay(session.id));
+    await replayCommand('Replay', () => api.openReplay(session.id));
     setOpening(false);
-    if (opened) onClose();
   };
   return (
     <section
       aria-label="Recorded sessions" data-testid="sessions"
-      className="panel absolute right-0 top-full z-20 mt-1 max-h-[420px] w-[820px] shadow-2xl"
+      className="panel min-h-0 flex-1"
     >
       <header className="panel-title">
         <h2>Recorded sessions</h2>
-        <button aria-label="Close session list" className="px-1 text-sm" onClick={onClose}>×</button>
       </header>
       <div className="min-h-0 overflow-y-auto p-3">
+        {lock && (
+          <p role="status" data-testid="replay-lock" className="mb-3 rounded border border-amber-500 bg-amber-950/60 px-3 py-2 text-amber-100">{lock}</p>
+        )}
         {error && <p role="alert" className="text-red-300">{error}</p>}
         {!list && !error && <p className="text-slate-400">Reading the recordings folder…</p>}
-        {list?.sessions.length === 0 && <p className="text-slate-300">Nothing recorded yet. Use Record to save a session.</p>}
+        {list?.sessions.length === 0 && <p className="text-slate-300">Nothing recorded yet. Use Record on the 3D Drive tab to save a session.</p>}
         {!!list?.sessions.length && (
           <table className="w-full text-left text-xs">
             <thead className="text-slate-400">
@@ -209,7 +187,7 @@ function Picker({ onClose }: { onClose: () => void }) {
                     {STATUS_NOTE[s.status] && <span className="mr-2 text-amber-300">{STATUS_NOTE[s.status]}</span>}
                     <button
                       className="btn btn-cyan btn-sm inline-flex!" aria-label={`Replay ${s.name}`}
-                      disabled={opening || s.frames === 0 || s.status === 'missing' || s.status === 'recording'}
+                      disabled={opening || !!lock || s.frames === 0 || s.status === 'missing' || s.status === 'recording'}
                       onClick={() => void open(s)}
                     >
                       Open

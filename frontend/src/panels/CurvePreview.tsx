@@ -5,7 +5,7 @@ const W = 460;
 const H = 250;
 const M = { left: 62, right: 14, top: 12, bottom: 38 };
 
-function ticks(low: number, high: number, count: number): number[] {
+export function ticks(low: number, high: number, count: number): number[] {
   const raw = (high - low) / count;
   const unit = 10 ** Math.floor(Math.log10(raw));
   const step = ([1, 2, 5, 10].find((k) => k * unit >= raw) ?? 10) * unit;
